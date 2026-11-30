@@ -96,12 +96,21 @@ use std::ops::Range;
 use crate::capability::{Capability, CapabilityId};
 use crate::document::ParagraphId;
 use crate::docx::{
-    DocxError, HeaderFooterKind, PartRole, STRICT_RELATIONSHIPS_NAMESPACE, STRICT_WORD_NAMESPACE,
-    TRANSITIONAL_RELATIONSHIPS_NAMESPACE, TRANSITIONAL_WORD_NAMESPACE,
+    DocxError, HeaderFooterKind, MAX_XML_ATTRIBUTES, PartRole, STRICT_RELATIONSHIPS_NAMESPACE,
+    STRICT_WORD_NAMESPACE, TRANSITIONAL_RELATIONSHIPS_NAMESPACE, TRANSITIONAL_WORD_NAMESPACE,
 };
 use crate::{Document, Paragraph, TextRun};
 
 const PART: &str = "word/document.xml";
+
+/// Maximum XML element nesting accepted in one WordprocessingML part.
+///
+/// An ordinary document nests about 10 to 25 elements deep (body, table, row,
+/// cell, paragraph, run, text). 256 is far above any real part and far below the
+/// depth at which the parser's element stack or a caller walking the preserved
+/// markup could become the limiting factor, so a deliberately deep part is
+/// rejected instead of being accepted as "well-formed".
+pub(crate) const MAX_XML_DEPTH: usize = 256;
 
 /// A preserved but non-editable region, or another import limitation, reported
 /// to the caller.
@@ -1410,6 +1419,14 @@ impl<'a> Parser<'a> {
         start: usize,
         end: usize,
     ) -> Result<(), DocxError> {
+        // Depth is the number of elements already open. The cap is checked before
+        // any state for the new element is recorded, so a too-deep part fails
+        // with the same error shape as any other malformed part.
+        if self.nodes.len() >= MAX_XML_DEPTH {
+            return Err(invalid_package(format!(
+                "the part nests deeper than {MAX_XML_DEPTH} elements"
+            )));
+        }
         let (qualified_name, local, namespace) = self.declare(element)?;
         self.observe(&local, namespace.as_deref());
         self.observe_reference(element, &local, namespace.as_deref());
@@ -2406,7 +2423,17 @@ impl<'a> Parser<'a> {
 
 fn namespace_declarations(element: &BytesStart<'_>) -> Result<Vec<(String, String)>, DocxError> {
     let mut declarations = Vec::new();
+    let mut count = 0_usize;
     for attribute in element.attributes().with_checks(true) {
+        // The duplicate-name check inside the iterator is quadratic in the number
+        // of attributes (RUSTSEC-2026-0194), so a crafted element is rejected
+        // instead of being scanned to the end.
+        count += 1;
+        if count > MAX_XML_ATTRIBUTES {
+            return Err(invalid_package(format!(
+                "an element declares more than {MAX_XML_ATTRIBUTES} attributes"
+            )));
+        }
         let attribute = attribute.map_err(xml_error_str)?;
         let key = std::str::from_utf8(attribute.key.as_ref()).map_err(xml_error_str)?;
         let prefix = if key == "xmlns" {

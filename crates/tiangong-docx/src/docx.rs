@@ -8,7 +8,7 @@
 
 use quick_xml::events::{BytesDecl, BytesStart, BytesText, Event};
 use quick_xml::{Reader, Writer};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
@@ -79,6 +79,44 @@ const MAIN_DOCUMENT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 const HEADER_FOOTER_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const NOTES_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const COMMENTS_MAX_BYTES: u64 = 16 * 1024 * 1024;
+/// Maximum number of ZIP entries a package may contain.
+///
+/// An ordinary Word package has a few dozen parts. 4096 leaves room for large
+/// documents with many media and header/footer/note parts while keeping the
+/// per-entry work of an import bounded.
+const MAX_ZIP_ENTRIES: usize = 4096;
+/// Maximum sum of the uncompressed sizes the ZIP central directory declares.
+///
+/// A DOCX package is mostly XML plus already-compressed media, so 512 MiB of
+/// declared payload is far above any real document that the importer could
+/// handle in memory, and low enough that a "many parts, each plausible" archive
+/// cannot force out-of-memory before the per-part caps would apply. The cap
+/// covers the whole package, not only the parts this crate reads, because the
+/// complete package is retained as the fidelity snapshot.
+const MAX_DECLARED_PACKAGE_BYTES: u64 = 512 * 1024 * 1024;
+/// Maximum declared-to-compressed size ratio of one ZIP entry.
+///
+/// XML text compresses at roughly 5:1 to 350:1, and a single-character payload
+/// reaches the DEFLATE maximum of about 1032:1. A ratio above 1000:1 therefore
+/// only describes a bomb. Entries at or below
+/// [`COMPRESSION_RATIO_MIN_BYTES`] are exempt, because a small part may
+/// legitimately compress very well.
+const MAX_ENTRY_COMPRESSION_RATIO: u64 = 1000;
+/// Declared entry size below which the compression-ratio check does not apply.
+const COMPRESSION_RATIO_MIN_BYTES: u64 = 1024 * 1024;
+/// Maximum size of the package bytes handed to the importer.
+///
+/// The whole package is buffered and retained, so the same 512 MiB budget as
+/// [`MAX_DECLARED_PACKAGE_BYTES`] bounds the compressed file as well.
+const MAX_PACKAGE_BYTES: u64 = 512 * 1024 * 1024;
+/// Maximum number of attributes accepted on one XML element.
+///
+/// `quick-xml` checks a start tag for duplicate attribute names with a linear
+/// scan per attribute, so an element with N attributes costs O(N^2) comparisons
+/// (RUSTSEC-2026-0194). A real WordprocessingML element carries fewer than 20
+/// attributes, and 1024 keeps the worst case at about half a million byte
+/// comparisons, so a crafted part cannot pin a CPU core.
+pub(crate) const MAX_XML_ATTRIBUTES: usize = 1024;
 /// How often a unique temporary file name is tried before giving up.
 const TEMPORARY_FILE_ATTEMPTS: u32 = 64;
 
@@ -550,6 +588,11 @@ impl DocxError {
 /// compressed.
 pub fn import_docx<R: Read + Seek>(mut reader: R) -> Result<ImportedDocx, DocxError> {
     let length = reader.seek(SeekFrom::End(0))?;
+    if length > MAX_PACKAGE_BYTES {
+        return Err(DocxError::InvalidZip(format!(
+            "the package is {length} bytes, above the {MAX_PACKAGE_BYTES}-byte package limit"
+        )));
+    }
     reader.seek(SeekFrom::Start(0))?;
     let mut package = Vec::with_capacity(usize::try_from(length).unwrap_or(0));
     reader.read_to_end(&mut package)?;
@@ -566,6 +609,13 @@ pub fn import_docx<R: Read + Seek>(mut reader: R) -> Result<ImportedDocx, DocxEr
 /// Imports a DOCX from a file without opening it for writing.
 pub fn import_docx_file(path: impl AsRef<Path>) -> Result<ImportedDocx, DocxError> {
     let path = path.as_ref();
+    // Reject an oversized package from its metadata, before the bytes are read.
+    let length = fs::metadata(path)?.len();
+    if length > MAX_PACKAGE_BYTES {
+        return Err(DocxError::InvalidZip(format!(
+            "the package is {length} bytes, above the {MAX_PACKAGE_BYTES}-byte package limit"
+        )));
+    }
     let package = std::fs::read(path)?;
     let (document, faithful) = read_package(package)?;
     let locations = faithful.paragraph_locations();
@@ -749,8 +799,9 @@ impl Drop for TemporaryFileGuard {
 /// Only the container and the package metadata are inspected, which keeps the
 /// check independent of the importer and cheap:
 ///
-/// - the ZIP central directory opens and every entry name is readable, unique
-///   and non-empty;
+/// - the ZIP central directory opens, the container passes
+///   [`validate_archive_budget`] (entry count, non-empty names, compression
+///   ratio, declared total) and every entry name is readable;
 /// - `[Content_Types].xml` and `_rels/.rels` parse;
 /// - the main document part they resolve to exists, declares the supported main
 ///   document content type and decompresses to non-empty bytes.
@@ -761,18 +812,9 @@ impl Drop for TemporaryFileGuard {
 fn verify_package_file(path: &Path) -> Result<(), DocxError> {
     let mut archive = ZipArchive::new(File::open(path)?)
         .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
-    let mut names = BTreeSet::new();
-    for index in 0..archive.len() {
-        let file = archive
-            .by_index_raw(index)
-            .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
-        let name = file.name().to_owned();
-        if name.is_empty() || !names.insert(name.clone()) {
-            return Err(DocxError::InvalidZip(format!(
-                "the written package has an empty or duplicate entry name {name:?}"
-            )));
-        }
-    }
+    // The same container budget an import applies: a payload this crate writes
+    // must stay inside the caps it is willing to read back.
+    validate_archive_budget(&mut archive)?;
 
     let content_types_xml =
         read_zip_part(&mut archive, CONTENT_TYPES_PART, CONTENT_TYPES_MAX_BYTES)?;
@@ -926,10 +968,72 @@ fn write_faithful_package<W: Write + Seek>(
     Ok(())
 }
 
+/// Rejects a container that could not be an ordinary DOCX package.
+///
+/// The check runs on the ZIP central directory only, before any part is
+/// decompressed, so a bomb cannot spend memory or CPU first. Four properties are
+/// enforced:
+///
+/// - the entry count is at most [`MAX_ZIP_ENTRIES`];
+/// - no entry name is empty;
+/// - no entry declares more than [`MAX_ENTRY_COMPRESSION_RATIO`] times as many
+///   uncompressed bytes as it has compressed bytes (above
+///   [`COMPRESSION_RATIO_MIN_BYTES`]);
+/// - the declared uncompressed sizes sum to at most
+///   [`MAX_DECLARED_PACKAGE_BYTES`];
+/// - nothing here decompresses, so a lying declaration is still caught later by
+///   the per-part caps in [`read_zip_part`].
+///
+/// Duplicate entry names are not listed because the `zip` crate already
+/// collapses them into one entry keyed by name before this code runs: the
+/// importer therefore never sees two parts with the same name, and an import is
+/// deterministic. A package whose declaration lies about a size is handled by
+/// the actual-byte caps, not by trusting the declaration.
+fn validate_archive_budget<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<(), DocxError> {
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err(DocxError::InvalidZip(format!(
+            "the package has {} entries, above the {MAX_ZIP_ENTRIES}-entry limit",
+            archive.len()
+        )));
+    }
+    let mut declared_total = 0_u64;
+    for index in 0..archive.len() {
+        let file = archive
+            .by_index_raw(index)
+            .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
+        let name = file.name().to_owned();
+        if name.is_empty() {
+            return Err(DocxError::InvalidZip(
+                "the package has an entry with an empty name".to_owned(),
+            ));
+        }
+        let declared = file.size();
+        let compressed = file.compressed_size();
+        if declared > COMPRESSION_RATIO_MIN_BYTES
+            && declared > compressed.saturating_mul(MAX_ENTRY_COMPRESSION_RATIO)
+        {
+            return Err(DocxError::InvalidPackage {
+                part: name,
+                reason: format!(
+                    "the entry declares {declared} uncompressed bytes for {compressed} compressed bytes, above the {MAX_ENTRY_COMPRESSION_RATIO}:1 compression-ratio limit"
+                ),
+            });
+        }
+        declared_total = declared_total.saturating_add(declared);
+        if declared_total > MAX_DECLARED_PACKAGE_BYTES {
+            return Err(DocxError::InvalidZip(format!(
+                "the package declares more than {MAX_DECLARED_PACKAGE_BYTES} uncompressed bytes in total, above the package limit"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn read_package(package: Vec<u8>) -> Result<(Document, FaithfulSource), DocxError> {
     let (document, parts, paragraphs, warnings, capabilities, signature_parts) = {
         let mut archive = ZipArchive::new(Cursor::new(package.as_slice()))
             .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
+        validate_archive_budget(&mut archive)?;
         let content_types_xml =
             read_zip_part(&mut archive, CONTENT_TYPES_PART, CONTENT_TYPES_MAX_BYTES)?;
         let relationships_xml = read_zip_part(
@@ -2614,7 +2718,15 @@ fn optional_attribute(
     name: &[u8],
     part: &str,
 ) -> Result<Option<String>, DocxError> {
+    let mut count = 0_usize;
     for attribute in element.attributes().with_checks(true) {
+        count += 1;
+        if count > MAX_XML_ATTRIBUTES {
+            return Err(invalid_package(
+                part,
+                format!("an element declares more than {MAX_XML_ATTRIBUTES} attributes"),
+            ));
+        }
         let attribute = attribute.map_err(|error| DocxError::InvalidXml {
             part: part.to_owned(),
             reason: error.to_string(),

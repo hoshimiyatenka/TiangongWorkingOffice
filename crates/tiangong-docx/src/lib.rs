@@ -64,6 +64,28 @@
 //! [`CapabilityState`] and a human-readable rule. The matrix, including which
 //! items are implemented and which are planned, is documented in
 //! `docs/architecture/docx-editable-scope.md`.
+//!
+//! # Limits, hostile packages and failures
+//!
+//! Importing is safe for untrusted input. Before any part is decompressed the
+//! ZIP container must pass a budget check: at most 4096 entries, at most 512 MiB
+//! of declared uncompressed bytes in total, no entry declaring more than 1000:1
+//! its compressed size (entries up to 1 MiB are exempt), and a package file of
+//! at most 512 MiB. Every part the importer reads is then capped both by its
+//! declared size and by the number of bytes actually decompressed: content
+//! types and relationship parts 1 MiB, the main document 64 MiB, and header,
+//! footer, footnotes, endnotes and comment parts 16 MiB each. XML parts are
+//! rejected when they nest deeper than 256 elements, contain a DOCTYPE
+//! declaration or a processing instruction, or reference an undeclared entity;
+//! `quick-xml` is never configured to expand external entities, and no importer
+//! opens a file or a URL. Relationship targets are resolved to package-internal
+//! part names, so `..`, absolute paths, backslashes, query strings and fragments
+//! cannot reach the filesystem, and an external (`TargetMode="External"`) target
+//! is never fetched.
+//!
+//! Every failure is a [`DocxError`]; nothing in this crate panics on malformed
+//! input. The threat model, the per-crate cap table and the remaining risks are
+//! documented in `docs/workflows/R-security.md`.
 
 #![forbid(unsafe_code)]
 

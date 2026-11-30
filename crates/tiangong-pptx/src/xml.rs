@@ -271,7 +271,21 @@ impl Node {
             .rsplit_once(':')
             .map_or(qualified_name, |(_, local)| local);
         let mut attributes = Vec::new();
+        let mut count = 0_usize;
         for attribute in element.attributes().with_checks(true) {
+            // The duplicate-name check inside the iterator is quadratic in the
+            // number of attributes (RUSTSEC-2026-0194), so a crafted element is
+            // rejected instead of being scanned to the end.
+            count += 1;
+            if count > limits::MAX_XML_ATTRIBUTES {
+                return Err(invalid_package(
+                    part,
+                    format!(
+                        "an element declares more than {} attributes",
+                        limits::MAX_XML_ATTRIBUTES
+                    ),
+                ));
+            }
             let attribute = attribute.map_err(|error| xml_error(part, error.into()))?;
             let key = std::str::from_utf8(attribute.key.as_ref()).map_err(|error| {
                 PptxError::InvalidXml {
