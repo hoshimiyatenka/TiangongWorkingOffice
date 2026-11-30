@@ -73,6 +73,35 @@ impl Workbook {
     pub fn styles(&self) -> &Styles {
         &self.styles
     }
+
+    /// Returns the workbook-order index of the first sheet with this name.
+    pub(crate) fn sheet_index(&self, name: &str) -> Option<usize> {
+        self.sheets.iter().position(|sheet| sheet.name == name)
+    }
+
+    /// Borrows the sheet at a workbook-order index.
+    pub(crate) fn sheet_mut(&mut self, index: usize) -> Option<&mut Sheet> {
+        self.sheets.get_mut(index)
+    }
+
+    /// Appends a sheet in workbook order and returns its index.
+    pub(crate) fn push_sheet(&mut self, sheet: Sheet) -> usize {
+        self.sheets.push(sheet);
+        self.sheets.len() - 1
+    }
+
+    /// Removes the sheet at a workbook-order index.
+    pub(crate) fn remove_sheet(&mut self, index: usize) -> Option<Sheet> {
+        if index >= self.sheets.len() {
+            return None;
+        }
+        Some(self.sheets.remove(index))
+    }
+
+    /// Returns the highest `sheetId` in use, or `None` for an empty workbook.
+    pub(crate) fn maximum_sheet_id(&self) -> Option<u32> {
+        self.sheets.iter().map(Sheet::sheet_id).max()
+    }
 }
 
 /// Visibility of a sheet inside the workbook.
@@ -183,6 +212,20 @@ impl Sheet {
     pub fn relationships(&self) -> &[SheetRelationship] {
         &self.relationships
     }
+
+    /// Renames the sheet in the workbook model.
+    ///
+    /// The package part, its relationship and its content type are not touched;
+    /// a fidelity save rewrites the `name` attribute of the `<sheet>` element
+    /// only.
+    pub(crate) fn set_name(&mut self, name: String) {
+        self.name = name;
+    }
+
+    /// Borrows the grid contents of a worksheet sheet.
+    pub(crate) fn worksheet_mut(&mut self) -> Option<&mut Worksheet> {
+        self.worksheet.as_mut()
+    }
 }
 
 /// A worksheet's cells and layout metadata.
@@ -195,6 +238,7 @@ pub struct Worksheet {
     columns: BTreeMap<u32, ColumnInfo>,
     rows: BTreeMap<u32, RowInfo>,
     pane: Option<SheetPane>,
+    unreadable_references: bool,
 }
 
 impl Worksheet {
@@ -207,6 +251,7 @@ impl Worksheet {
             columns: BTreeMap::new(),
             rows: BTreeMap::new(),
             pane: None,
+            unreadable_references: false,
         }
     }
 
@@ -341,6 +386,21 @@ impl Worksheet {
         self.pane.as_ref()
     }
 
+    /// Returns whether the part contains a cell whose reference cannot be read.
+    ///
+    /// Such a cell is kept in the package exactly as it was, but it has no
+    /// address in this model, so a row or column shift cannot move it. The
+    /// editor refuses structural operations on a sheet that reports this.
+    #[must_use]
+    pub fn has_unreadable_references(&self) -> bool {
+        self.unreadable_references
+    }
+
+    /// Records that a cell reference could not be read.
+    pub(crate) fn mark_unreadable_reference(&mut self) {
+        self.unreadable_references = true;
+    }
+
     /// Returns the frozen pane, if the sheet declares one.
     #[must_use]
     pub fn frozen_pane(&self) -> Option<&SheetPane> {
@@ -383,6 +443,72 @@ impl Worksheet {
 
     pub(crate) fn cell_map(&self) -> &BTreeMap<CellAddress, Cell> {
         &self.cells
+    }
+
+    pub(crate) fn cell_map_mut(&mut self) -> &mut BTreeMap<CellAddress, Cell> {
+        &mut self.cells
+    }
+
+    /// Replaces the row metadata table, used when rows are shifted.
+    pub(crate) fn replace_rows(&mut self, rows: BTreeMap<u32, RowInfo>) {
+        self.rows = rows;
+    }
+
+    /// Takes the row metadata table, used when rows are shifted.
+    pub(crate) fn take_rows(&mut self) -> BTreeMap<u32, RowInfo> {
+        std::mem::take(&mut self.rows)
+    }
+
+    /// Replaces the column metadata table, used when columns are shifted.
+    pub(crate) fn replace_columns(&mut self, columns: BTreeMap<u32, ColumnInfo>) {
+        self.columns = columns;
+    }
+
+    /// Takes the column metadata table, used when columns are shifted.
+    pub(crate) fn take_columns(&mut self) -> BTreeMap<u32, ColumnInfo> {
+        std::mem::take(&mut self.columns)
+    }
+
+    /// Replaces the merged regions, used when they are shifted or expanded.
+    pub(crate) fn replace_merges(&mut self, merges: Vec<CellRange>) {
+        self.merged_regions = merges;
+    }
+
+    /// Drops the imported `<dimension>` declaration.
+    ///
+    /// An edited sheet no longer describes the declaration that was read, so
+    /// the model reports `None` and callers use
+    /// [`Worksheet::computed_range`]; a fidelity save declares the computed
+    /// bounding box instead.
+    pub(crate) fn clear_dimension(&mut self) {
+        self.dimension = None;
+    }
+
+    /// Returns the highest row and column index any stored row, cell or merge
+    /// uses.
+    pub(crate) fn maximum_used(&self) -> Option<(u32, u32)> {
+        let mut maximum: Option<(u32, u32)> = None;
+        let mut consider = |row: u32, column: u32| {
+            maximum = Some(match maximum {
+                Some((current_row, current_column)) => {
+                    (current_row.max(row), current_column.max(column))
+                }
+                None => (row, column),
+            });
+        };
+        for address in self.cells.keys() {
+            consider(address.row(), address.column());
+        }
+        for row in self.rows.keys() {
+            consider(*row, 0);
+        }
+        for column in self.columns.keys() {
+            consider(0, *column);
+        }
+        for merge in &self.merged_regions {
+            consider(merge.end().row(), merge.end().column());
+        }
+        maximum
     }
 }
 
@@ -524,6 +650,32 @@ impl Cell {
     #[must_use]
     pub fn style_index(&self) -> Option<u32> {
         self.style_index
+    }
+
+    /// Replaces the decoded value.
+    pub(crate) fn set_value(&mut self, value: CellValue) {
+        self.value = value;
+    }
+
+    /// Replaces or clears the formula.
+    pub(crate) fn set_formula(&mut self, formula: Option<Formula>) {
+        self.formula = formula;
+    }
+
+    /// Replaces or clears the resolved style index.
+    pub(crate) fn set_style(&mut self, style_index: Option<u32>) {
+        self.style_index = style_index;
+    }
+
+    /// Moves the cell to another address, which shifts its row/column prefix.
+    pub(crate) fn set_address(&mut self, address: CellAddress) {
+        self.address = address;
+    }
+
+    /// Returns whether the cell carries nothing at all: no value, no formula and
+    /// no style.
+    pub(crate) fn is_blank(&self) -> bool {
+        self.value == CellValue::Empty && self.formula.is_none() && self.style_index.is_none()
     }
 }
 

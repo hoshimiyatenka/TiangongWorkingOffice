@@ -4,12 +4,17 @@
 // This file is part of Tiangong Office. See LICENSE and
 // LICENSE-ATTRIBUTION.md for the applicable license and attribution terms.
 
-//! Small in-memory XLSX package builder for the import tests.
+//! Small in-memory XLSX package builder for the import and edit tests.
 //!
-//! This is deliberately separate from the DOCX test helpers: an XLSX package
-//! has different parts (workbook, worksheets, shared strings, styles) and the
-//! tests need to vary content types and omit relationships, so a generic
-//! ordered part list is more useful than a fixed skeleton.
+//! Every test binary that says `mod support;` compiles this module on its own,
+//! so a case that exercises only part of the builder would otherwise report the
+//! rest as dead code. This module is deliberately separate from the DOCX test
+//! helpers: an XLSX package has different parts (workbook, worksheets, shared
+//! strings, styles) and the tests need to vary content types and omit
+//! relationships, so a generic ordered part list is more useful than a fixed
+//! skeleton.
+
+#![allow(dead_code)]
 
 use std::io::{Cursor, Write};
 

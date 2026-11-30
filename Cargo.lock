@@ -395,6 +395,8 @@ name = "tiangong-xlsx"
 version = "0.1.0"
 dependencies = [
  "quick-xml",
+ "roxmltree",
+ "sha2",
  "tempfile",
  "zip",
 ]
