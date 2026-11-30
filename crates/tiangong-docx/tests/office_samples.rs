@@ -209,9 +209,19 @@ fn rich_sample_edit_preserves_xml_structure_and_non_main_parts() {
 
     let mut imported = import_docx_file(&source_path).unwrap();
     assert_eq!(imported.source_path(), Some(source_path.as_path()));
+    // The four cell paragraphs of the 2x2 table sit between the body paragraph
+    // and the final paragraph, in document order.
     assert_eq!(
         paragraph_texts(imported.document()),
-        [HEADING_TEXT, ORIGINAL_PARAGRAPH, FINAL_TEXT]
+        [
+            HEADING_TEXT,
+            ORIGINAL_PARAGRAPH,
+            TABLE_TEXTS[0],
+            TABLE_TEXTS[1],
+            TABLE_TEXTS[2],
+            TABLE_TEXTS[3],
+            FINAL_TEXT
+        ]
     );
     let warnings = imported
         .warnings()
@@ -258,7 +268,15 @@ fn rich_sample_edit_preserves_xml_structure_and_non_main_parts() {
     let reopened = import_docx_file(&edited_path).unwrap();
     assert_eq!(
         paragraph_texts(reopened.document()),
-        [HEADING_TEXT, EDITED_PARAGRAPH, FINAL_TEXT]
+        [
+            HEADING_TEXT,
+            EDITED_PARAGRAPH,
+            TABLE_TEXTS[0],
+            TABLE_TEXTS[1],
+            TABLE_TEXTS[2],
+            TABLE_TEXTS[3],
+            FINAL_TEXT
+        ]
     );
     let reopened_warnings = reopened
         .warnings()

@@ -53,8 +53,9 @@ const JPEG: [u8; 16] = [
 ];
 
 /// A body with editable text, a drawing, a table, a field and an empty
-/// paragraph. Only the heading and the normal paragraph are editable; the rest
-/// is preserved verbatim and must not attract any part rewrite.
+/// paragraph. The heading, the normal paragraph and the table cell paragraph
+/// are editable; everything else is preserved verbatim and must not attract any
+/// part rewrite.
 const RICH_BODY: &str = concat!(
     r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>Package fidelity heading</w:t></w:r></w:p>"#,
     r#"<w:p><w:r><w:t>ORIGINAL BODY TEXT</w:t></w:r></w:p>"#,
@@ -350,7 +351,7 @@ fn every_non_main_part_is_byte_identical_after_a_fidelity_save() {
     let mut imported = import_docx_file(&source_path).unwrap();
     assert_eq!(
         paragraph_texts(imported.document()),
-        ["Package fidelity heading", ORIGINAL_TEXT, ""]
+        ["Package fidelity heading", ORIGINAL_TEXT, "table cell", ""]
     );
     *imported.document_mut().paragraphs_mut()[1].runs_mut()[0].text_mut() = EDITED_TEXT.to_owned();
 
@@ -399,7 +400,7 @@ fn every_non_main_part_is_byte_identical_after_a_fidelity_save() {
     let reopened = import_docx(Cursor::new(fs::read(&output_path).unwrap())).unwrap();
     assert_eq!(
         paragraph_texts(reopened.document()),
-        ["Package fidelity heading", EDITED_TEXT, ""]
+        ["Package fidelity heading", EDITED_TEXT, "table cell", ""]
     );
 }
 
@@ -458,7 +459,7 @@ fn only_the_text_node_of_the_edited_paragraph_changes() {
     let reopened = import_docx(Cursor::new(output_package)).unwrap();
     assert_eq!(
         paragraph_texts(reopened.document()),
-        ["Package fidelity heading", EDITED_TEXT, ""]
+        ["Package fidelity heading", EDITED_TEXT, "table cell", ""]
     );
 }
 
@@ -468,7 +469,7 @@ fn custom_main_document_part_name_is_resolved_and_rewritten() {
     let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
     assert_eq!(
         paragraph_texts(imported.document()),
-        ["Package fidelity heading", ORIGINAL_TEXT, ""]
+        ["Package fidelity heading", ORIGINAL_TEXT, "table cell", ""]
     );
     *imported.document_mut().paragraphs_mut()[1].runs_mut()[0].text_mut() = EDITED_TEXT.to_owned();
 
@@ -497,7 +498,7 @@ fn custom_main_document_part_name_is_resolved_and_rewritten() {
     let reopened = import_docx(Cursor::new(output_package)).unwrap();
     assert_eq!(
         paragraph_texts(reopened.document()),
-        ["Package fidelity heading", EDITED_TEXT, ""]
+        ["Package fidelity heading", EDITED_TEXT, "table cell", ""]
     );
 }
 
@@ -622,7 +623,7 @@ fn import_snapshots_package_bytes_before_the_file_changes_on_disk() {
     let reopened = import_docx(Cursor::new(fs::read(&output_path).unwrap())).unwrap();
     assert_eq!(
         paragraph_texts(reopened.document()),
-        ["Package fidelity heading", EDITED_TEXT, ""]
+        ["Package fidelity heading", EDITED_TEXT, "table cell", ""]
     );
 }
 
@@ -810,7 +811,7 @@ fn fidelity_save_replaces_an_existing_destination_and_leaves_no_temporary() {
     let reopened = import_docx_file(&output_path).unwrap();
     assert_eq!(
         paragraph_texts(reopened.document()),
-        ["Package fidelity heading", EDITED_TEXT, ""]
+        ["Package fidelity heading", EDITED_TEXT, "table cell", ""]
     );
 }
 
@@ -845,7 +846,7 @@ fn fidelity_save_onto_the_import_path_reimports_with_the_edit() {
     let reopened = import_docx_file(&document_path).unwrap();
     assert_eq!(
         paragraph_texts(reopened.document()),
-        ["Package fidelity heading", EDITED_TEXT, ""]
+        ["Package fidelity heading", EDITED_TEXT, "table cell", ""]
     );
 }
 

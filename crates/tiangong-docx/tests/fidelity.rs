@@ -173,7 +173,13 @@ fn fidelity_copy_rewrites_only_changed_text_and_preserves_every_other_part() {
     let mut imported = import_docx_file(&source_path).unwrap();
     assert_eq!(
         paragraph_texts(imported.document()),
-        ["保真另存标题", "这里是需要修改的正文。", "最后一段保留。"]
+        [
+            "保真另存标题",
+            "这里是需要修改的正文。",
+            "表格单元格",
+            "第二列",
+            "最后一段保留。"
+        ]
     );
     let warnings = imported
         .warnings()
@@ -230,7 +236,13 @@ fn fidelity_copy_rewrites_only_changed_text_and_preserves_every_other_part() {
     let reopened = import_docx(Cursor::new(output_package)).unwrap();
     assert_eq!(
         paragraph_texts(reopened.document()),
-        ["保真另存标题", "这里是已经修改后的正文。", "最后一段保留。"]
+        [
+            "保真另存标题",
+            "这里是已经修改后的正文。",
+            "表格单元格",
+            "第二列",
+            "最后一段保留。"
+        ]
     );
     let main = String::from_utf8(entry(&output_entries, "word/document.xml").to_vec()).unwrap();
     assert!(main.contains("<w:tbl>"));
@@ -862,7 +874,7 @@ fn capability_detection_covers_every_optional_structure_in_the_package() {
         (CapabilityId::Hyperlinks, CapabilityState::Editable),
         (CapabilityId::Bookmarks, CapabilityState::Editable),
         (CapabilityId::SimpleLists, CapabilityState::Editable),
-        (CapabilityId::Tables, CapabilityState::PreservedReadOnly),
+        (CapabilityId::Tables, CapabilityState::Editable),
         (
             CapabilityId::HeaderFooterText,
             CapabilityState::PreservedReadOnly,
@@ -887,7 +899,12 @@ fn capability_detection_covers_every_optional_structure_in_the_package() {
     assert!(
         capability_of(&imported, CapabilityId::Tables)
             .message()
-            .contains("not editable")
+            .contains("table cell paragraph text is editable")
+    );
+    assert!(
+        capability_of(&imported, CapabilityId::Tables)
+            .message()
+            .contains("not supported")
     );
 
     // Capabilities are an additional view: the paragraph warnings still list
@@ -913,10 +930,16 @@ fn capability_detection_covers_every_optional_structure_in_the_package() {
 
     // Only plain-text paragraphs (with bookmark, hyperlink and comment anchors)
     // reach the editable model; the hyperlink text is part of the paragraph
-    // text since tranche 2.
+    // text since tranche 2 and the table cell paragraph since tranche 3.
     assert_eq!(
         paragraph_texts(imported.document()),
-        ["styled heading", "list link text", "commented text", "tail",]
+        [
+            "styled heading",
+            "list link text",
+            "cell",
+            "commented text",
+            "tail",
+        ]
     );
 }
 
@@ -934,7 +957,7 @@ fn editing_text_keeps_every_read_only_structure_verbatim() {
         .unwrap();
     editor
         .replace(
-            TextRange::new(TextPosition::new(2, 0), TextPosition::new(2, 14)),
+            TextRange::new(TextPosition::new(3, 0), TextPosition::new(3, 14)),
             "COMMENTED TEXT",
         )
         .unwrap();
@@ -981,7 +1004,13 @@ fn editing_text_keeps_every_read_only_structure_verbatim() {
     let reopened = import_docx(Cursor::new(output_package)).unwrap();
     assert_eq!(
         paragraph_texts(reopened.document()),
-        ["STYLED HEADING", "list link text", "COMMENTED TEXT", "tail"]
+        [
+            "STYLED HEADING",
+            "list link text",
+            "cell",
+            "COMMENTED TEXT",
+            "tail"
+        ]
     );
     // The capability list of the produced package is unchanged.
     assert_eq!(capability_ids(&reopened), capability_ids(&imported));
@@ -1878,7 +1907,7 @@ fn capabilities_of_the_deterministic_office_sample_match_its_structures() {
 
     assert_eq!(
         capability_of(&imported, CapabilityId::Tables).state(),
-        CapabilityState::PreservedReadOnly
+        CapabilityState::Editable
     );
     for unsupported in [
         CapabilityId::Drawings,
@@ -1915,4 +1944,558 @@ fn capabilities_of_the_deterministic_office_sample_match_its_structures() {
         ]
     );
     assert_eq!(imported.warnings().len(), 3);
+}
+
+// --- Workflow G, tranche 3: table cell text ---
+
+/// A 2x2 table with table properties, a column grid, row properties, cell
+/// widths and cell shading. Only the cell paragraphs may be edited.
+fn two_by_two_table() -> &'static str {
+    concat!(
+        r#"<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="0" w:type="auto"/>"#,
+        r#"<w:tblBorders><w:top w:val="single" w:sz="8" w:space="0" w:color="auto"/><w:insideH w:val="single" w:sz="8" w:space="0" w:color="auto"/></w:tblBorders>"#,
+        r#"<w:tblCellMar><w:left w:w="108" w:type="dxa"/></w:tblCellMar>"#,
+        r#"<w:tblLook w:val="04A0" w:firstRow="1"/></w:tblPr>"#,
+        r#"<w:tblGrid><w:gridCol w:w="4680"/><w:gridCol w:w="4680"/></w:tblGrid>"#,
+        r#"<w:tr><w:trPr><w:cantSplit/><w:trHeight w:val="454"/></w:trPr>"#,
+        r#"<w:tc><w:tcPr><w:tcW w:w="4680" w:type="dxa"/><w:shd w:val="clear" w:color="auto" w:fill="DEEBF7"/></w:tcPr>"#,
+        r#"<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>left upper</w:t></w:r></w:p></w:tc>"#,
+        r#"<w:tc><w:tcPr><w:tcW w:w="4680" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>right upper</w:t></w:r></w:p></w:tc></w:tr>"#,
+        r#"<w:tr><w:tc><w:tcPr><w:tcW w:w="4680" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>left lower</w:t></w:r></w:p></w:tc>"#,
+        r#"<w:tc><w:tcPr><w:tcW w:w="4680" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>right lower</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+    )
+}
+
+/// Returns every table structural fragment of the fixtures above so a test can
+/// prove they survived byte-for-byte.
+const TABLE_STRUCTURE: [&str; 11] = [
+    r#"<w:tblStyle w:val="TableGrid"/>"#,
+    r#"<w:tblW w:w="0" w:type="auto"/>"#,
+    r#"<w:tblBorders><w:top w:val="single" w:sz="8" w:space="0" w:color="auto"/><w:insideH w:val="single" w:sz="8" w:space="0" w:color="auto"/></w:tblBorders>"#,
+    r#"<w:tblGrid><w:gridCol w:w="4680"/><w:gridCol w:w="4680"/></w:tblGrid>"#,
+    r#"<w:trPr><w:cantSplit/><w:trHeight w:val="454"/></w:trPr>"#,
+    r#"<w:tcPr><w:tcW w:w="4680" w:type="dxa"/><w:shd w:val="clear" w:color="auto" w:fill="DEEBF7"/></w:tcPr>"#,
+    r#"<w:jc w:val="center"/>"#,
+    r#"<w:rPr><w:b/></w:rPr><w:t>left upper</w:t>"#,
+    r#"<w:tblCellMar><w:left w:w="108" w:type="dxa"/></w:tblCellMar>"#,
+    r#"<w:tblLook w:val="04A0" w:firstRow="1"/>"#,
+    r#"<w:tcW w:w="4680" w:type="dxa"/>"#,
+];
+
+fn warnings_text(imported: &ImportedDocx) -> String {
+    imported
+        .warnings()
+        .iter()
+        .map(tiangong_docx::FidelityWarning::message)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn assert_table_structure_present(main: &str) {
+    for fragment in TABLE_STRUCTURE {
+        assert!(
+            main.contains(fragment),
+            "table structure {fragment} was lost: {main}"
+        );
+    }
+    assert_eq!(main.matches("<w:tcPr>").count(), 4, "{main}");
+    assert_eq!(main.matches("<w:gridCol").count(), 2, "{main}");
+}
+
+#[test]
+fn table_cell_text_is_editable_and_only_the_edited_cell_text_node_changes() {
+    let source_package = build_package(two_by_two_table());
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["left upper", "right upper", "left lower", "right lower"],
+        "every cell paragraph is one model paragraph, in document order"
+    );
+    assert!(
+        imported.warnings().is_empty(),
+        "{}",
+        warnings_text(&imported)
+    );
+
+    let mut editor = Editor::new(imported.document().clone());
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(2, 0), TextPosition::new(2, 10)),
+            "LEFT LOWER",
+        )
+        .unwrap();
+    imported.replace_document(editor.into_document());
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_only_expected_text_changed(
+        &source_package,
+        &output_package,
+        &[("<w:t>left lower</w:t>", "<w:t>LEFT LOWER</w:t>")],
+    );
+
+    // The edited cell keeps its own pPr and rPr, and every table, row and cell
+    // property byte is untouched.
+    let output_main =
+        String::from_utf8(entry(&read_entries(&output_package), "word/document.xml").to_vec())
+            .unwrap();
+    assert_table_structure_present(&output_main);
+    assert_eq!(
+        output_main
+            .matches(r#"<w:pPr><w:jc w:val="center"/></w:pPr>"#)
+            .count(),
+        1,
+        "{output_main}"
+    );
+
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["left upper", "right upper", "LEFT LOWER", "right lower"]
+    );
+    assert_eq!(
+        capability_of(&reopened, CapabilityId::Tables).state(),
+        CapabilityState::Editable
+    );
+}
+
+#[test]
+fn table_between_body_paragraphs_keeps_document_order_and_the_middle_cell_edit() {
+    let body = concat!(
+        r#"<w:p><w:r><w:t>body before</w:t></w:r></w:p>"#,
+        r#"<w:tbl><w:tr><w:tc><w:p><w:r><w:t>cell one</w:t></w:r></w:p></w:tc>"#,
+        r#"<w:tc><w:p><w:r><w:t>cell two</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+        r#"<w:p><w:r><w:t>body after</w:t></w:r></w:p>"#,
+    );
+    let source_package = build_package(body);
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["body before", "cell one", "cell two", "body after"],
+        "paragraph indices follow document order across the table"
+    );
+
+    let mut editor = Editor::new(imported.document().clone());
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(0, 0), TextPosition::new(0, 11)),
+            "BODY BEFORE",
+        )
+        .unwrap();
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(2, 0), TextPosition::new(2, 8)),
+            "CELL TWO",
+        )
+        .unwrap();
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(3, 0), TextPosition::new(3, 10)),
+            "BODY AFTER",
+        )
+        .unwrap();
+    imported.replace_document(editor.into_document());
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_only_expected_text_changed(
+        &source_package,
+        &output_package,
+        &[
+            ("<w:t>body before</w:t>", "<w:t>BODY BEFORE</w:t>"),
+            ("<w:t>cell two</w:t>", "<w:t>CELL TWO</w:t>"),
+            ("<w:t>body after</w:t>", "<w:t>BODY AFTER</w:t>"),
+        ],
+    );
+
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["BODY BEFORE", "cell one", "CELL TWO", "BODY AFTER"]
+    );
+}
+
+#[test]
+fn merged_cell_text_edits_keep_grid_span_and_vertical_merge_bytes() {
+    let body = concat!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="4680"/><w:gridCol w:w="4680"/></w:tblGrid>"#,
+        r#"<w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/><w:tcW w:w="9360" w:type="dxa"/></w:tcPr>"#,
+        r#"<w:p><w:r><w:t>merged header</w:t></w:r></w:p></w:tc></w:tr>"#,
+        r#"<w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/><w:tcW w:w="4680" w:type="dxa"/></w:tcPr>"#,
+        r#"<w:p><w:r><w:t>merge anchor</w:t></w:r></w:p></w:tc>"#,
+        r#"<w:tc><w:tcPr><w:vMerge/><w:tcW w:w="4680" w:type="dxa"/></w:tcPr><w:p/></w:tc></w:tr>"#,
+        r#"</w:tbl>"#,
+    );
+    let source_package = build_package(body);
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["merged header", "merge anchor", ""],
+        "the continuation cell contributes its own empty paragraph"
+    );
+    assert_eq!(
+        capability_of(&imported, CapabilityId::Tables).state(),
+        CapabilityState::Editable
+    );
+
+    let mut editor = Editor::new(imported.document().clone());
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(0, 0), TextPosition::new(0, 13)),
+            "MERGED HEADER",
+        )
+        .unwrap();
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(1, 0), TextPosition::new(1, 12)),
+            "MERGE ANCHOR",
+        )
+        .unwrap();
+    imported.replace_document(editor.into_document());
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_only_expected_text_changed(
+        &source_package,
+        &output_package,
+        &[
+            ("<w:t>merged header</w:t>", "<w:t>MERGED HEADER</w:t>"),
+            ("<w:t>merge anchor</w:t>", "<w:t>MERGE ANCHOR</w:t>"),
+        ],
+    );
+
+    let output_main =
+        String::from_utf8(entry(&read_entries(&output_package), "word/document.xml").to_vec())
+            .unwrap();
+    for preserved in [
+        r#"<w:gridSpan w:val="2"/>"#,
+        r#"<w:vMerge w:val="restart"/>"#,
+        r#"<w:vMerge/>"#,
+        r#"<w:tcW w:w="9360" w:type="dxa"/>"#,
+    ] {
+        assert_eq!(
+            output_main.matches(preserved).count(),
+            1,
+            "merge markup {preserved} changed: {output_main}"
+        );
+    }
+    // The empty continuation paragraph stays an empty self-closing element.
+    assert!(
+        output_main.contains("</w:tcPr><w:p/></w:tc>"),
+        "{output_main}"
+    );
+
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["MERGED HEADER", "MERGE ANCHOR", ""]
+    );
+}
+
+#[test]
+fn nested_table_cell_text_is_editable_recursively() {
+    let body = concat!(
+        r#"<w:tbl><w:tr><w:tc><w:tcPr><w:tcW w:w="9360" w:type="dxa"/></w:tcPr>"#,
+        r#"<w:p><w:r><w:t>outer before</w:t></w:r></w:p>"#,
+        r#"<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/></w:tblPr><w:tblGrid><w:gridCol w:w="4680"/></w:tblGrid>"#,
+        r#"<w:tr><w:tc><w:tcPr><w:tcW w:w="4680" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>inner cell</w:t></w:r></w:p></w:tc></w:tr>"#,
+        r#"</w:tbl><w:p><w:r><w:t>outer after</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+    );
+    let source_package = build_package(body);
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["outer before", "inner cell", "outer after"],
+        "a nested table is traversed like its enclosing table"
+    );
+    assert!(
+        imported.warnings().is_empty(),
+        "{}",
+        warnings_text(&imported)
+    );
+
+    let mut editor = Editor::new(imported.document().clone());
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(1, 0), TextPosition::new(1, 10)),
+            "INNER CELL",
+        )
+        .unwrap();
+    imported.replace_document(editor.into_document());
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_only_expected_text_changed(
+        &source_package,
+        &output_package,
+        &[("<w:t>inner cell</w:t>", "<w:t>INNER CELL</w:t>")],
+    );
+
+    let output_main =
+        String::from_utf8(entry(&read_entries(&output_package), "word/document.xml").to_vec())
+            .unwrap();
+    assert_eq!(output_main.matches("<w:tbl>").count(), 2, "{output_main}");
+    assert_eq!(output_main.matches("<w:tr>").count(), 2, "{output_main}");
+    assert_eq!(output_main.matches("<w:tc>").count(), 2, "{output_main}");
+
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["outer before", "INNER CELL", "outer after"]
+    );
+}
+
+#[test]
+fn a_cell_paragraph_with_a_field_stays_read_only_while_a_sibling_cell_is_editable() {
+    let body = concat!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="4680"/><w:gridCol w:w="4680"/></w:tblGrid><w:tr>"#,
+        r#"<w:tc><w:tcPr><w:tcW w:w="4680" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Page </w:t></w:r>"#,
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>"#,
+        r#"<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:tc>"#,
+        r#"<w:tc><w:tcPr><w:tcW w:w="4680" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>plain cell</w:t></w:r></w:p></w:tc>"#,
+        r#"</w:tr><w:tr>"#,
+        r#"<w:tc><w:tcPr><w:tcW w:w="4680" w:type="dxa"/></w:tcPr><w:p><w:ins w:id="1" w:author="Alice" w:date="2026-01-01T00:00:00Z"><w:r><w:t>reviewed cell</w:t></w:r></w:ins></w:p></w:tc>"#,
+        r#"<w:tc><w:tcPr><w:tcW w:w="4680" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>second plain cell</w:t></w:r></w:p></w:tc>"#,
+        r#"</w:tr></w:tbl>"#,
+    );
+    let source_package = build_package(body);
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["plain cell", "second plain cell"],
+        "the field and revision cell paragraphs stay out of the model"
+    );
+    let warnings = warnings_text(&imported);
+    assert!(
+        warnings.contains("table cell paragraph 1 contains a field (<w:fldChar>)"),
+        "{warnings}"
+    );
+    assert!(
+        warnings.contains("table cell paragraph 3 contains a tracked revision (<w:ins>)"),
+        "{warnings}"
+    );
+    assert!(
+        warnings.contains("is preserved unchanged and is not editable"),
+        "{warnings}"
+    );
+    assert_eq!(
+        capability_of(&imported, CapabilityId::Fields).state(),
+        CapabilityState::Unsupported
+    );
+    assert_eq!(
+        capability_of(&imported, CapabilityId::TrackedRevisions).state(),
+        CapabilityState::Unsupported
+    );
+
+    imported.document_mut().paragraphs_mut()[0].push_text(" edited");
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_only_expected_text_changed(
+        &source_package,
+        &output_package,
+        &[("<w:t>plain cell</w:t>", "<w:t>plain cell edited</w:t>")],
+    );
+
+    let output_main =
+        String::from_utf8(entry(&read_entries(&output_package), "word/document.xml").to_vec())
+            .unwrap();
+    for preserved in [
+        r#"<w:t>Page </w:t>"#,
+        r#"<w:fldChar w:fldCharType="begin"/>"#,
+        r#"<w:instrText xml:space="preserve"> PAGE </w:instrText>"#,
+        r#"<w:fldChar w:fldCharType="end"/>"#,
+        r#"<w:ins w:id="1" w:author="Alice" w:date="2026-01-01T00:00:00Z"><w:r><w:t>reviewed cell</w:t></w:r></w:ins>"#,
+    ] {
+        assert_eq!(
+            output_main.matches(preserved).count(),
+            1,
+            "preserved cell markup {preserved} changed: {output_main}"
+        );
+    }
+
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["plain cell edited", "second plain cell"]
+    );
+    // The sibling cell edit did not change the warnings of the read-only cells.
+    assert!(warnings_text(&reopened).contains("contains a field"));
+    assert!(warnings_text(&reopened).contains("contains a tracked revision"));
+}
+
+#[test]
+fn a_table_level_content_control_keeps_the_whole_table_preserved() {
+    let body = concat!(
+        r#"<w:p><w:r><w:t>before table</w:t></w:r></w:p>"#,
+        r#"<w:tbl><w:tr><w:tc><w:p><w:r><w:t>lost cell</w:t></w:r></w:p></w:tc></w:tr>"#,
+        r#"<w:sdt><w:sdtPr><w:id w:val="7"/></w:sdtPr><w:sdtContent><w:tr><w:tc><w:p><w:r><w:t>controlled cell</w:t></w:r></w:p></w:tc></w:tr></w:sdtContent></w:sdt>"#,
+        r#"</w:tbl><w:p><w:r><w:t>after table</w:t></w:r></w:p>"#,
+    );
+    let source_package = build_package(body);
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["before table", "after table"],
+        "table-level unsupported markup keeps the whole table out of the model"
+    );
+    let warnings = warnings_text(&imported);
+    assert!(
+        warnings.contains(
+            "table 1 contains a content control (<w:sdt>); the whole table is preserved unchanged and is not editable"
+        ),
+        "{warnings}"
+    );
+
+    let mut editor = Editor::new(imported.document().clone());
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(0, 0), TextPosition::new(0, 12)),
+            "BEFORE TABLE",
+        )
+        .unwrap();
+    imported.replace_document(editor.into_document());
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_only_expected_text_changed(
+        &source_package,
+        &output_package,
+        &[("<w:t>before table</w:t>", "<w:t>BEFORE TABLE</w:t>")],
+    );
+
+    let output_main =
+        String::from_utf8(entry(&read_entries(&output_package), "word/document.xml").to_vec())
+            .unwrap();
+    for preserved in [
+        r#"<w:t>lost cell</w:t>"#,
+        r#"<w:sdt><w:sdtPr><w:id w:val="7"/></w:sdtPr><w:sdtContent><w:tr><w:tc><w:p><w:r><w:t>controlled cell</w:t></w:r></w:p></w:tc></w:tr></w:sdtContent></w:sdt>"#,
+        r#"<w:t>after table</w:t>"#,
+    ] {
+        assert_eq!(
+            output_main.matches(preserved).count(),
+            1,
+            "preserved table content {preserved} changed: {output_main}"
+        );
+    }
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["BEFORE TABLE", "after table"]
+    );
+}
+
+#[test]
+fn adding_a_cell_paragraph_is_rejected_and_writes_no_output() {
+    let directory = tempfile::tempdir().unwrap();
+    let output_path = directory.path().join("rejected-table.docx");
+    let mut imported = import_docx(Cursor::new(build_package(two_by_two_table()))).unwrap();
+    assert_eq!(imported.document().paragraphs().len(), 4);
+
+    // Inserting one more paragraph would need an original cell paragraph that
+    // does not exist: adding rows, columns or cell paragraphs is unsupported.
+    imported.document_mut().push_empty_paragraph();
+    let error = imported.write_fidelity_copy_file(&output_path).unwrap_err();
+    assert!(
+        matches!(error, DocxError::UnsupportedFidelityEdit(_)),
+        "{error:?}"
+    );
+    assert!(!output_path.exists());
+
+    // Reordering cell paragraphs is rejected by the identity check.
+    let mut imported = import_docx(Cursor::new(build_package(two_by_two_table()))).unwrap();
+    imported.document_mut().paragraphs_mut().swap(0, 1);
+    let error = imported
+        .write_fidelity_copy(&mut Cursor::new(Vec::new()))
+        .unwrap_err();
+    assert!(
+        matches!(error, DocxError::UnsupportedFidelityEdit(_)),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn tables_capability_is_editable_and_an_unchanged_table_save_is_byte_identical() {
+    let source_package = build_package(two_by_two_table());
+    assert_unchanged_save_keeps_every_part(&source_package);
+
+    let imported = import_docx(Cursor::new(source_package)).unwrap();
+    let tables = capability_of(&imported, CapabilityId::Tables);
+    assert_eq!(tables.state(), CapabilityState::Editable);
+    assert!(tables.state().is_editable());
+    assert!(
+        tables
+            .message()
+            .contains("table cell paragraph text is editable"),
+        "{}",
+        tables.message()
+    );
+    for fragment in [
+        "merges",
+        "widths",
+        "shadows",
+        "preserved byte-for-byte",
+        "not supported",
+    ] {
+        assert!(
+            tables.message().contains(fragment),
+            "{fragment} missing from {}",
+            tables.message()
+        );
+    }
+}
+
+#[test]
+fn undo_and_redo_inside_a_table_paragraph_save_the_correct_text() {
+    let source_package = build_package(two_by_two_table());
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+
+    let mut editor = Editor::new(imported.document().clone());
+    let outcome = editor
+        .replace(
+            TextRange::new(TextPosition::new(1, 0), TextPosition::new(1, 11)),
+            "RIGHT UPPER",
+        )
+        .unwrap();
+    assert!(outcome.changed());
+    let undo = editor.undo().expect("the table edit is undoable");
+    assert_eq!(
+        paragraph_texts(editor.document())[1],
+        "right upper",
+        "undo restores the original cell text"
+    );
+    assert!(undo.changed());
+    let redo = editor.redo().expect("the table edit is redoable");
+    assert!(redo.changed());
+    assert_eq!(
+        paragraph_texts(editor.document())[1],
+        "RIGHT UPPER",
+        "redo restores the edited cell text"
+    );
+    imported.replace_document(editor.into_document());
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_only_expected_text_changed(
+        &source_package,
+        &output_package,
+        &[("<w:t>right upper</w:t>", "<w:t>RIGHT UPPER</w:t>")],
+    );
+    let output_main =
+        String::from_utf8(entry(&read_entries(&output_package), "word/document.xml").to_vec())
+            .unwrap();
+    assert_table_structure_present(&output_main);
+
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["left upper", "RIGHT UPPER", "left lower", "right lower"]
+    );
 }
