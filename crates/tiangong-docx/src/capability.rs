@@ -14,9 +14,10 @@
 //! The three base structures — plain body paragraphs, character styles and
 //! paragraph styles — are always reported as [`CapabilityState::Editable`].
 //! Optional structures are reported only when the imported package contains
-//! them; hyperlink text, bookmark-adjacent text, simple list text (tranche 2)
-//! and table cell paragraph text (tranche 3) are also `Editable` now, while
-//! their markup stays preserved byte-for-byte.
+//! them; hyperlink text, bookmark-adjacent text, simple list text (tranche 2),
+//! table cell paragraph text (tranche 3) and header/footer paragraph text
+//! (tranche 4) are also `Editable` now, while their markup stays preserved
+//! byte-for-byte.
 //!
 //! [`FidelityWarning`]: crate::FidelityWarning
 
@@ -124,6 +125,24 @@ impl Capability {
             message: id.message().to_owned(),
         }
     }
+
+    /// Builds a capability whose state and message depend on what the import
+    /// actually achieved.
+    ///
+    /// Header and footer text is the first structure whose state is decided per
+    /// import: it is `Editable` only when at least one referenced part was
+    /// imported, and `PreservedReadOnly` otherwise.
+    pub(crate) fn with_state(
+        id: CapabilityId,
+        state: CapabilityState,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            id,
+            state,
+            message: message.into(),
+        }
+    }
 }
 
 impl CapabilityId {
@@ -145,6 +164,9 @@ impl CapabilityId {
             | Self::Bookmarks
             | Self::SimpleLists
             | Self::Tables => CapabilityState::Editable,
+            // Header and footer text is decided per import: the default here is
+            // the state a package gets when no referenced part could be
+            // imported, and the import overrides it when one could.
             Self::HeaderFooterText | Self::Comments => CapabilityState::PreservedReadOnly,
             Self::FootnotesEndnotes
             | Self::TrackedRevisions
@@ -178,7 +200,7 @@ impl CapabilityId {
                 "table cell paragraph text is editable, one model paragraph per cell paragraph; table markup, merges, widths, row and column structure, borders, shading and shadows are preserved byte-for-byte, and adding or removing rows or columns, changing merges, widths or borders and editing table styles are not supported"
             }
             Self::HeaderFooterText => {
-                "header and footer parts are preserved verbatim; their text is not editable"
+                "header and footer paragraph text is editable, one model paragraph per header or footer paragraph; each referenced part is rewritten in place and its markup, the content types and the relationship parts are preserved byte-for-byte, and adding or removing headers or footers, changing which part a section references and switching \u{201c}different first page\u{201d} or odd/even settings are not supported"
             }
             Self::FootnotesEndnotes => {
                 "footnote and endnote parts and references are preserved verbatim; a paragraph with a note reference is not editable"
@@ -277,6 +299,21 @@ mod tests {
             assert!(id.state().is_editable(), "{id:?}");
             assert!(id.allows_coexistence(), "{id:?}");
         }
+        // Header and footer text reports its generic read-only state; the import
+        // promotes it to Editable when a referenced part was imported.
+        assert_eq!(
+            CapabilityId::HeaderFooterText.state(),
+            CapabilityState::PreservedReadOnly
+        );
+        assert_eq!(
+            Capability::with_state(
+                CapabilityId::HeaderFooterText,
+                CapabilityState::Editable,
+                "editable",
+            )
+            .state(),
+            CapabilityState::Editable
+        );
         for id in [
             CapabilityId::HeaderFooterText,
             CapabilityId::FootnotesEndnotes,

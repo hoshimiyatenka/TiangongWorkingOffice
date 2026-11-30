@@ -40,9 +40,17 @@
 //! enclosing table out of the model, drops the cell paragraphs it already
 //! collected and produces a warning.
 //!
+//! Since workflow G tranche 4 the same parser also handles the standalone
+//! header and footer parts (`word/header1.xml`, `word/footer1.xml`, ...). A
+//! `w:hdr`/`w:ftr` root is a block container exactly like `w:body`, so every
+//! paragraph, table and hyperlink rule above applies unchanged. Each part keeps
+//! its own byte mapping: a template range refers to the XML of the part it came
+//! from, and the save rewrites the text nodes of every part independently.
+//!
 //! The same scan records which optional structures are present so
 //! [`crate::ImportedDocx::capabilities`] can report them as structured
-//! [`Capability`] values.
+//! [`Capability`] values. It also records the `w:sectPr` header and footer
+//! references so the package layer can resolve them to parts.
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, BytesText, Event};
@@ -52,8 +60,11 @@ use std::fmt;
 use std::ops::Range;
 
 use crate::capability::{Capability, CapabilityId};
-use crate::document::{ParagraphId, next_import_id};
-use crate::docx::{DocxError, STRICT_WORD_NAMESPACE, TRANSITIONAL_WORD_NAMESPACE};
+use crate::document::ParagraphId;
+use crate::docx::{
+    DocxError, HeaderFooterKind, PartRole, STRICT_RELATIONSHIPS_NAMESPACE, STRICT_WORD_NAMESPACE,
+    TRANSITIONAL_RELATIONSHIPS_NAMESPACE, TRANSITIONAL_WORD_NAMESPACE,
+};
 use crate::{Document, Paragraph, TextRun};
 
 const PART: &str = "word/document.xml";
@@ -80,13 +91,32 @@ impl FidelityWarning {
     }
 }
 
+/// One XML part that contributes editable paragraphs.
+///
+/// `parts[0]` is always the main document part; the remaining entries are the
+/// imported header and footer parts in import order. `xml` is stored without a
+/// UTF-8 BOM, which `bom` remembers so a rewritten part is written back exactly
+/// as it was read.
+#[derive(Clone)]
+pub(crate) struct SourcePart {
+    pub(crate) name: String,
+    pub(crate) xml: Vec<u8>,
+    pub(crate) bom: bool,
+    pub(crate) role: PartRole,
+}
+
+/// One part as it must be written, plus its BOM flag.
+pub(crate) struct RenderedPart {
+    pub(crate) name: String,
+    pub(crate) xml: Vec<u8>,
+    pub(crate) bom: bool,
+}
+
 /// The original package and the mapping needed for fidelity save-as.
 #[derive(Clone)]
 pub(crate) struct FaithfulSource {
     pub(crate) package: Vec<u8>,
-    pub(crate) main_part_name: String,
-    pub(crate) main_xml: Vec<u8>,
-    pub(crate) main_bom: bool,
+    pub(crate) parts: Vec<SourcePart>,
     pub(crate) paragraphs: Vec<ParagraphTemplate>,
     pub(crate) warnings: Vec<FidelityWarning>,
     pub(crate) capabilities: Vec<Capability>,
@@ -96,8 +126,14 @@ impl fmt::Debug for FaithfulSource {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("FaithfulSource")
-            .field("main_part_name", &self.main_part_name)
-            .field("main_xml_bytes", &self.main_xml.len())
+            .field(
+                "main_part_name",
+                &self.parts.first().map(|part| part.name.as_str()),
+            )
+            .field(
+                "part_names",
+                &self.parts.iter().map(|part| &part.name).collect::<Vec<_>>(),
+            )
             .field("package_bytes", &self.package.len())
             .field("paragraphs", &self.paragraphs)
             .field("warnings", &self.warnings)
@@ -115,11 +151,39 @@ impl FaithfulSource {
         &self.capabilities
     }
 
-    /// Writes the current model back into the original main document XML.
+    /// Returns where each model paragraph lives, aligned with the model order.
+    pub(crate) fn paragraph_locations(&self) -> Vec<crate::docx::ParagraphLocation> {
+        use crate::docx::ParagraphLocation;
+        self.paragraphs
+            .iter()
+            .map(|template| {
+                let Some(part) = self.parts.get(template.part) else {
+                    return ParagraphLocation::Body;
+                };
+                match part.role {
+                    PartRole::Main => ParagraphLocation::Body,
+                    PartRole::Header(kind) => ParagraphLocation::Header {
+                        part: part.name.clone(),
+                        kind,
+                    },
+                    PartRole::Footer(kind) => ParagraphLocation::Footer {
+                        part: part.name.clone(),
+                        kind,
+                    },
+                }
+            })
+            .collect()
+    }
+
+    /// Writes the current model back into every part that contributed
+    /// paragraphs.
     ///
     /// Every paragraph must still exist. Only text-node content of changed
-    /// paragraphs is replaced; all other bytes are copied from the source.
-    pub(crate) fn render_main_document(&self, document: &Document) -> Result<Vec<u8>, DocxError> {
+    /// paragraphs is replaced; all other bytes are copied from the source. One
+    /// rendered part is returned per entry of [`FaithfulSource::parts`], in the
+    /// same order, so the package writer can compare each result with the
+    /// original bytes and raw-copy the parts that did not change.
+    pub(crate) fn render_parts(&self, document: &Document) -> Result<Vec<RenderedPart>, DocxError> {
         crate::docx::validate_text(document)?;
         if document.paragraphs().len() != self.paragraphs.len() {
             return Err(DocxError::UnsupportedFidelityEdit(format!(
@@ -129,8 +193,12 @@ impl FaithfulSource {
             )));
         }
 
-        let mut output = Vec::with_capacity(self.main_xml.len());
-        let mut cursor = 0;
+        let mut outputs = self
+            .parts
+            .iter()
+            .map(|part| Vec::with_capacity(part.xml.len()))
+            .collect::<Vec<_>>();
+        let mut cursors = vec![0_usize; self.parts.len()];
         for (index, (paragraph, template)) in document
             .paragraphs()
             .iter()
@@ -142,18 +210,40 @@ impl FaithfulSource {
                     "paragraph {index} is not the paragraph imported at that position; reordering or replacing paragraphs is not supported by fidelity save-as"
                 )));
             }
-            if template.start < cursor
+            let Some(source) = self.parts.get(template.part) else {
+                return Err(invalid_package("paragraph mapping names an unknown part"));
+            };
+            let Some(cursor) = cursors.get_mut(template.part) else {
+                return Err(invalid_package("paragraph mapping names an unknown part"));
+            };
+            if template.start < *cursor
                 || template.start > template.end
-                || template.end > self.main_xml.len()
+                || template.end > source.xml.len()
             {
                 return Err(invalid_package("paragraph mapping is not ordered"));
             }
-            output.extend_from_slice(&self.main_xml[cursor..template.start]);
-            render_paragraph(&mut output, &self.main_xml, template, paragraph)?;
-            cursor = template.end;
+            outputs[template.part].extend_from_slice(&source.xml[*cursor..template.start]);
+            render_paragraph(
+                &mut outputs[template.part],
+                &source.xml,
+                template,
+                paragraph,
+            )?;
+            *cursor = template.end;
         }
-        output.extend_from_slice(&self.main_xml[cursor..]);
-        Ok(output)
+        for (index, source) in self.parts.iter().enumerate() {
+            outputs[index].extend_from_slice(&source.xml[cursors[index]..]);
+        }
+        Ok(self
+            .parts
+            .iter()
+            .zip(outputs)
+            .map(|(part, xml)| RenderedPart {
+                name: part.name.clone(),
+                xml,
+                bom: part.bom,
+            })
+            .collect())
     }
 }
 
@@ -223,6 +313,9 @@ fn slot_texts_from_bounds(bounds: &[usize], text: &str) -> Vec<String> {
 #[derive(Debug, Clone)]
 pub(crate) struct ParagraphTemplate {
     id: ParagraphId,
+    /// Index into [`FaithfulSource::parts`]; the byte offsets below refer to the
+    /// XML of that part.
+    part: usize,
     start: usize,
     end: usize,
     self_closing: bool,
@@ -241,20 +334,55 @@ struct TextSlot {
     text: String,
 }
 
+/// One `w:headerReference` or `w:footerReference` found in the main document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HeaderFooterReference {
+    pub(crate) id: String,
+    pub(crate) is_header: bool,
+    pub(crate) kind: HeaderFooterKind,
+}
+
 pub(crate) struct FaithfulParse {
     pub(crate) document: Document,
     pub(crate) paragraphs: Vec<ParagraphTemplate>,
     pub(crate) warnings: Vec<FidelityWarning>,
     pub(crate) capabilities: Vec<Capability>,
+    pub(crate) references: Vec<HeaderFooterReference>,
 }
 
-pub(crate) fn parse_faithful_document(xml: &[u8]) -> Result<FaithfulParse, DocxError> {
+pub(crate) fn parse_faithful_document(xml: &[u8], import: u64) -> Result<FaithfulParse, DocxError> {
+    parse_faithful_part(xml, import, 0, 0, PartRole::Main)
+}
+
+/// Parses one additional part whose root may be `w:hdr`, `w:ftr` or
+/// `w:document`.
+///
+/// `import` is the token of the surrounding import and `first_index` the number
+/// of model paragraphs that already exist, so the paragraph identities stay
+/// global and unique across parts.
+pub(crate) fn parse_faithful_header_footer(
+    xml: &[u8],
+    import: u64,
+    first_index: usize,
+    part: usize,
+    role: PartRole,
+) -> Result<FaithfulParse, DocxError> {
+    parse_faithful_part(xml, import, first_index, part, role)
+}
+
+fn parse_faithful_part(
+    xml: &[u8],
+    import: u64,
+    first_index: usize,
+    part: usize,
+    role: PartRole,
+) -> Result<FaithfulParse, DocxError> {
     if xml.starts_with(&[0xFF, 0xFE]) || xml.starts_with(&[0xFE, 0xFF]) {
         return Err(invalid_package(
             "UTF-16 main document XML is not supported by fidelity save-as",
         ));
     }
-    Parser::new(xml, next_import_id()).parse()
+    Parser::new(xml, import, first_index, part, role).parse()
 }
 
 fn paragraph_text(paragraph: &Paragraph) -> String {
@@ -701,18 +829,38 @@ struct Parser<'a> {
     templates: Vec<ParagraphTemplate>,
     warnings: Vec<FidelityWarning>,
     capabilities: BTreeSet<CapabilityId>,
+    references: Vec<HeaderFooterReference>,
     document: Document,
     import: u64,
-    root_seen: bool,
+    /// Index of the part being parsed, used as [`ParagraphTemplate::part`].
+    part: usize,
+    /// Number of model paragraphs that already exist before this part, so
+    /// paragraph identities stay global.
+    first_index: usize,
+    /// `true` for a header/footer part, which may use a `w:hdr`/`w:ftr` root.
+    header_footer_part: bool,
+    /// Root element label used in warnings: `body`, `header` or `footer`.
+    block_label: &'static str,
+    /// Which root element kind the part used, once one was seen.
+    root_kind: Option<RootKind>,
     body_count: usize,
     body_closed: bool,
     document_closed: bool,
 }
 
+/// The shape of the root element of one parsed part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RootKind {
+    /// `w:document`, which contains exactly one `w:body` block container.
+    Document,
+    /// `w:hdr` or `w:ftr`, which is itself the block container.
+    HeaderFooter,
+}
+
 impl<'a> Parser<'a> {
-    fn new(xml: &'a [u8], import: u64) -> Self {
-        // The three structures implemented in this tranche are always part of
-        // the effective scope; optional structures are added when detected.
+    fn new(xml: &'a [u8], import: u64, first_index: usize, part: usize, role: PartRole) -> Self {
+        // The three structures implemented in the first tranche are always part
+        // of the effective scope; optional structures are added when detected.
         let capabilities = [
             CapabilityId::PlainBodyParagraphs,
             CapabilityId::CharacterStyles,
@@ -730,9 +878,14 @@ impl<'a> Parser<'a> {
             templates: Vec::new(),
             warnings: Vec::new(),
             capabilities,
+            references: Vec::new(),
             document: Document::new(),
             import,
-            root_seen: false,
+            part,
+            first_index,
+            header_footer_part: !matches!(role, PartRole::Main),
+            block_label: "body",
+            root_kind: None,
             body_count: 0,
             body_closed: false,
             document_closed: false,
@@ -759,18 +912,28 @@ impl<'a> Parser<'a> {
         }
 
         if !self.nodes.is_empty() {
-            return Err(invalid_package("the document XML is incomplete"));
+            return Err(invalid_package("the part XML is incomplete"));
         }
-        if !self.root_seen || !self.document_closed {
-            return Err(invalid_package(
-                "the w:document root is missing or incomplete",
-            ));
-        }
-        if self.body_count != 1 || !self.body_closed {
-            return Err(invalid_package("exactly one complete w:body is required"));
+        match self.root_kind {
+            None => return Err(invalid_package(self.root_expectation())),
+            Some(RootKind::Document) => {
+                if self.body_count != 1 || !self.body_closed {
+                    return Err(invalid_package("exactly one complete w:body is required"));
+                }
+                if !self.document_closed {
+                    return Err(invalid_package(
+                        "the w:document root is missing or incomplete",
+                    ));
+                }
+            }
+            Some(RootKind::HeaderFooter) => {
+                if !self.body_closed {
+                    return Err(invalid_package("the header or footer root is incomplete"));
+                }
+            }
         }
         if self.captures.iter().any(Option::is_some) {
-            return Err(invalid_package("a body paragraph was not closed"));
+            return Err(invalid_package("a part paragraph was not closed"));
         }
         Ok(FaithfulParse {
             document: self.document,
@@ -781,7 +944,16 @@ impl<'a> Parser<'a> {
                 .into_iter()
                 .map(Capability::from_id)
                 .collect(),
+            references: self.references,
         })
+    }
+
+    fn root_expectation(&self) -> &'static str {
+        if self.header_footer_part {
+            "the header/footer part root must be w:hdr, w:ftr or w:document in the WordprocessingML namespace"
+        } else {
+            "the root must be w:document in the WordprocessingML namespace"
+        }
     }
 
     fn on_start(
@@ -792,6 +964,7 @@ impl<'a> Parser<'a> {
     ) -> Result<(), DocxError> {
         let (qualified_name, local, namespace) = self.declare(element)?;
         self.observe(&local, namespace.as_deref());
+        self.observe_reference(element, &local, namespace.as_deref());
         let parent = parent_of(self.nodes.last().copied());
 
         if let Some(capture) = current_capture(&self.nodes) {
@@ -805,13 +978,25 @@ impl<'a> Parser<'a> {
 
         let node = match parent {
             Parent::Root => {
-                if self.root_seen || local != "document" || !is_word_namespace(namespace.as_deref())
-                {
-                    return Err(invalid_package(
-                        "the root must be w:document in the WordprocessingML namespace",
-                    ));
+                if self.root_kind.is_some() || !is_word_namespace(namespace.as_deref()) {
+                    return Err(invalid_package(self.root_expectation()));
                 }
-                Node::Document
+                match local.as_str() {
+                    "document" => {
+                        self.root_kind = Some(RootKind::Document);
+                        Node::Document
+                    }
+                    "hdr" | "ftr" if self.header_footer_part => {
+                        self.root_kind = Some(RootKind::HeaderFooter);
+                        self.block_label = if local == "hdr" { "header" } else { "footer" };
+                        self.body_count += 1;
+                        // A header/footer root is itself the block container, so
+                        // its children are dispatched exactly like w:body
+                        // children.
+                        Node::Body
+                    }
+                    _ => return Err(invalid_package(self.root_expectation())),
+                }
             }
             Parent::Document => {
                 if local == "body" && is_word_namespace(namespace.as_deref()) {
@@ -834,8 +1019,9 @@ impl<'a> Parser<'a> {
                 } else if is_word_namespace(namespace.as_deref()) && local == "sectPr" {
                     Node::Opaque(None)
                 } else {
+                    let label = self.block_label;
                     self.warnings.push(FidelityWarning::new(format!(
-                        "body block <{qualified_name}> is preserved unchanged and is not editable"
+                        "{label} block <{qualified_name}> is preserved unchanged and is not editable"
                     )));
                     Node::Opaque(None)
                 }
@@ -861,9 +1047,6 @@ impl<'a> Parser<'a> {
             Parent::Opaque(capture) => Node::Opaque(capture),
         };
 
-        if matches!(node, Node::Document) {
-            self.root_seen = true;
-        }
         self.nodes.push(node);
         Ok(())
     }
@@ -876,6 +1059,7 @@ impl<'a> Parser<'a> {
     ) -> Result<(), DocxError> {
         let (qualified_name, local, namespace) = self.declare(element)?;
         self.observe(&local, namespace.as_deref());
+        self.observe_reference(element, &local, namespace.as_deref());
         let parent = parent_of(self.nodes.last().copied());
 
         if let Some(capture) = current_capture(&self.nodes) {
@@ -889,7 +1073,22 @@ impl<'a> Parser<'a> {
 
         match parent {
             Parent::Root => {
-                return Err(invalid_package("the w:document root must not be empty"));
+                // An empty `w:hdr`/`w:ftr` root is a legal, paragraph-free part
+                // (for example an empty first-page header), so it becomes an
+                // empty block container instead of an error.
+                if self.header_footer_part
+                    && is_word_namespace(namespace.as_deref())
+                    && matches!(local.as_str(), "hdr" | "ftr")
+                    && self.root_kind.is_none()
+                {
+                    self.root_kind = Some(RootKind::HeaderFooter);
+                    self.block_label = if local == "hdr" { "header" } else { "footer" };
+                    self.body_count += 1;
+                    self.body_closed = true;
+                    self.scopes.pop();
+                    return Ok(());
+                }
+                return Err(invalid_package(self.root_expectation()));
             }
             Parent::Document => {
                 if local == "body" && is_word_namespace(namespace.as_deref()) {
@@ -902,8 +1101,9 @@ impl<'a> Parser<'a> {
                 } else if !(is_word_namespace(namespace.as_deref())
                     && matches!(local.as_str(), "tbl" | "sectPr"))
                 {
+                    let label = self.block_label;
                     self.warnings.push(FidelityWarning::new(format!(
-                        "body block <{qualified_name}> is preserved unchanged and is not editable"
+                        "{label} block <{qualified_name}> is preserved unchanged and is not editable"
                     )));
                 }
             }
@@ -1009,11 +1209,12 @@ impl<'a> Parser<'a> {
     ) {
         let index = self.new_paragraph(start, qualified_name.clone(), in_table);
         self.captures[index].take().expect("just inserted");
-        let id = ParagraphId::from_import(self.import, self.templates.len());
+        let id = self.next_paragraph_id();
         self.document
             .push_paragraph(Paragraph::from_runs_with_id(Vec::new(), id));
         self.templates.push(ParagraphTemplate {
             id,
+            part: self.part,
             start,
             end,
             self_closing: true,
@@ -1022,6 +1223,14 @@ impl<'a> Parser<'a> {
             original_bounds: Vec::new(),
             slots: Vec::new(),
         });
+    }
+
+    /// Returns the identity of the next model paragraph of this import.
+    ///
+    /// The index is global across parts, so identities stay unique and ordered
+    /// even though each part is parsed on its own.
+    fn next_paragraph_id(&self) -> ParagraphId {
+        ParagraphId::from_import(self.import, self.first_index + self.templates.len())
     }
 
     /// Starts one `w:tbl` frame, remembering the current model size so the
@@ -1320,7 +1529,7 @@ impl<'a> Parser<'a> {
         if !state.editable {
             return Ok(());
         }
-        let id = ParagraphId::from_import(self.import, self.templates.len());
+        let id = self.next_paragraph_id();
         let bounds = paragraph_bounds(&state.slots, state.text.len());
         let paragraph = match &bounds {
             Some(bounds) => Paragraph::from_runs_with_id_and_bounds(state.runs, id, bounds.clone()),
@@ -1329,6 +1538,7 @@ impl<'a> Parser<'a> {
         self.document.push_paragraph(paragraph);
         self.templates.push(ParagraphTemplate {
             id,
+            part: self.part,
             start: state.start,
             end,
             self_closing: false,
@@ -1352,6 +1562,91 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Records the `w:sectPr` header and footer references of the main
+    /// document so the package layer can resolve them to parts.
+    ///
+    /// The reference id lives in the package relationships namespace and the
+    /// kind in the WordprocessingML namespace; both are resolved through the
+    /// namespace scopes, so any prefix spelling works.
+    fn observe_reference(
+        &mut self,
+        element: &BytesStart<'_>,
+        local: &str,
+        namespace: Option<&str>,
+    ) {
+        let is_header = match local {
+            "headerReference" => true,
+            "footerReference" => false,
+            _ => return,
+        };
+        if !is_word_namespace(namespace) {
+            return;
+        }
+        let Some(id) = self.namespaced_attribute(
+            element,
+            "id",
+            &[
+                TRANSITIONAL_RELATIONSHIPS_NAMESPACE,
+                STRICT_RELATIONSHIPS_NAMESPACE,
+            ],
+        ) else {
+            let label = if is_header { "header" } else { "footer" };
+            self.warnings.push(FidelityWarning::new(format!(
+                "a {label} reference in the main document has no r:id attribute and cannot be resolved; that {label} is preserved unchanged and is not editable"
+            )));
+            return;
+        };
+        let kind = self
+            .namespaced_attribute(
+                element,
+                "type",
+                &[TRANSITIONAL_WORD_NAMESPACE, STRICT_WORD_NAMESPACE],
+            )
+            .as_deref()
+            .map_or(
+                HeaderFooterKind::Default,
+                HeaderFooterKind::from_reference_type,
+            );
+        self.references.push(HeaderFooterReference {
+            id,
+            is_header,
+            kind,
+        });
+    }
+
+    /// Returns the value of an attribute by local name when its prefix resolves
+    /// to one of `namespaces`.
+    fn namespaced_attribute(
+        &self,
+        element: &BytesStart<'_>,
+        local: &str,
+        namespaces: &[&str],
+    ) -> Option<String> {
+        for attribute in element.attributes().with_checks(false) {
+            let Ok(attribute) = attribute else {
+                continue;
+            };
+            let Ok(key) = std::str::from_utf8(attribute.key.as_ref()) else {
+                continue;
+            };
+            let (prefix, name) = key.split_once(':').unwrap_or(("", key));
+            if name != local {
+                continue;
+            }
+            let Some(namespace) = resolve_namespace(prefix, &self.scopes) else {
+                continue;
+            };
+            if !namespaces.contains(&namespace) {
+                continue;
+            }
+            return attribute
+                .unescape_value()
+                .ok()
+                .map(std::borrow::Cow::into_owned);
+        }
+        None
+    }
+
     fn mark_not_editable(&mut self, capture: usize, message: &str) {
         let Some(state) = self.captures.get_mut(capture).and_then(Option::as_mut) else {
             return;
@@ -1360,10 +1655,13 @@ impl<'a> Parser<'a> {
             return;
         }
         state.editable = false;
+        let label = self.block_label;
         let subject = if state.in_table {
-            "table cell paragraph"
+            "table cell paragraph".to_owned()
+        } else if label == "body" {
+            "body paragraph".to_owned()
         } else {
-            "body paragraph"
+            format!("{label} paragraph")
         };
         let ordinal = capture + 1;
         self.warnings.push(FidelityWarning::new(format!(

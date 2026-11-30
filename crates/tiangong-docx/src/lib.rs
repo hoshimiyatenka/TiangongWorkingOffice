@@ -42,6 +42,15 @@
 //! addressed by its position in document order; its `w:pPr`/`w:rPr` and the
 //! whole table markup around it are copied verbatim.
 //!
+//! Since workflow G tranche 4 the header and footer parts that `w:sectPr`
+//! references are imported as well: each such part contributes one model
+//! paragraph per header/footer paragraph, appended after all body paragraphs in
+//! deterministic part order. [`ImportedDocx::paragraph_locations`] reports which
+//! paragraphs are body, header or footer paragraphs. Every part keeps its own
+//! byte mapping, so a save rewrites only the text nodes of the parts that
+//! changed and raw-copies the rest, and a part referenced by several sections is
+//! imported and written exactly once.
+//!
 //! [`ImportedDocx::capabilities`] is the structured view of that editable
 //! scope: each optional structure has a stable [`CapabilityId`], a
 //! [`CapabilityState`] and a human-readable rule. The matrix, including which
@@ -59,7 +68,8 @@ mod fidelity;
 pub use capability::{Capability, CapabilityId, CapabilityState};
 pub use document::{Document, Paragraph, TextRun};
 pub use docx::{
-    DocxError, ImportedDocx, import_docx, import_docx_file, write_new_docx, write_new_docx_file,
+    DocxError, HeaderFooterKind, ImportedDocx, ParagraphLocation, import_docx, import_docx_file,
+    write_new_docx, write_new_docx_file,
 };
 pub use editor::{
     BatchOutcome, DEFAULT_HISTORY_BUDGET_BYTES, DEFAULT_MAX_HISTORY_TRANSACTIONS, EditCommand,

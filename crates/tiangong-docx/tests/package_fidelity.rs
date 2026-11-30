@@ -40,6 +40,11 @@ const DEFAULT_MAIN_PART: &str = "word/document.xml";
 const CUSTOM_MAIN_PART: &str = "word/custom/main-document.xml";
 const ORIGINAL_TEXT: &str = "ORIGINAL BODY TEXT";
 const EDITED_TEXT: &str = "EDITED BODY TEXT";
+/// The text of the referenced header and footer parts. Since workflow G tranche
+/// 4 they are imported after the body paragraphs, so every package in this file
+/// that resolves its references lists them at the end of the model.
+const HEADER_TEXT: &str = "Confidential header";
+const FOOTER_TEXT: &str = "Confidential footer";
 const PACKAGE_COMMENT: &str = "produced by the original writer";
 
 const PNG: [u8; 70] = [
@@ -351,7 +356,14 @@ fn every_non_main_part_is_byte_identical_after_a_fidelity_save() {
     let mut imported = import_docx_file(&source_path).unwrap();
     assert_eq!(
         paragraph_texts(imported.document()),
-        ["Package fidelity heading", ORIGINAL_TEXT, "table cell", ""]
+        [
+            "Package fidelity heading",
+            ORIGINAL_TEXT,
+            "table cell",
+            "",
+            HEADER_TEXT,
+            FOOTER_TEXT
+        ]
     );
     *imported.document_mut().paragraphs_mut()[1].runs_mut()[0].text_mut() = EDITED_TEXT.to_owned();
 
@@ -400,7 +412,14 @@ fn every_non_main_part_is_byte_identical_after_a_fidelity_save() {
     let reopened = import_docx(Cursor::new(fs::read(&output_path).unwrap())).unwrap();
     assert_eq!(
         paragraph_texts(reopened.document()),
-        ["Package fidelity heading", EDITED_TEXT, "table cell", ""]
+        [
+            "Package fidelity heading",
+            EDITED_TEXT,
+            "table cell",
+            "",
+            HEADER_TEXT,
+            FOOTER_TEXT
+        ]
     );
 }
 
@@ -459,7 +478,14 @@ fn only_the_text_node_of_the_edited_paragraph_changes() {
     let reopened = import_docx(Cursor::new(output_package)).unwrap();
     assert_eq!(
         paragraph_texts(reopened.document()),
-        ["Package fidelity heading", EDITED_TEXT, "table cell", ""]
+        [
+            "Package fidelity heading",
+            EDITED_TEXT,
+            "table cell",
+            "",
+            HEADER_TEXT,
+            FOOTER_TEXT
+        ]
     );
 }
 
@@ -623,7 +649,14 @@ fn import_snapshots_package_bytes_before_the_file_changes_on_disk() {
     let reopened = import_docx(Cursor::new(fs::read(&output_path).unwrap())).unwrap();
     assert_eq!(
         paragraph_texts(reopened.document()),
-        ["Package fidelity heading", EDITED_TEXT, "table cell", ""]
+        [
+            "Package fidelity heading",
+            EDITED_TEXT,
+            "table cell",
+            "",
+            HEADER_TEXT,
+            FOOTER_TEXT
+        ]
     );
 }
 
@@ -811,7 +844,14 @@ fn fidelity_save_replaces_an_existing_destination_and_leaves_no_temporary() {
     let reopened = import_docx_file(&output_path).unwrap();
     assert_eq!(
         paragraph_texts(reopened.document()),
-        ["Package fidelity heading", EDITED_TEXT, "table cell", ""]
+        [
+            "Package fidelity heading",
+            EDITED_TEXT,
+            "table cell",
+            "",
+            HEADER_TEXT,
+            FOOTER_TEXT
+        ]
     );
 }
 
@@ -846,7 +886,14 @@ fn fidelity_save_onto_the_import_path_reimports_with_the_edit() {
     let reopened = import_docx_file(&document_path).unwrap();
     assert_eq!(
         paragraph_texts(reopened.document()),
-        ["Package fidelity heading", EDITED_TEXT, "table cell", ""]
+        [
+            "Package fidelity heading",
+            EDITED_TEXT,
+            "table cell",
+            "",
+            HEADER_TEXT,
+            FOOTER_TEXT
+        ]
     );
 }
 
