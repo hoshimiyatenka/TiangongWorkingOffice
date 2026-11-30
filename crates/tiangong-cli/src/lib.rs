@@ -16,8 +16,9 @@
 //! The crate is a composition layer: it calls the public APIs of
 //! [`tiangong_session`], [`tiangong_docx`], [`tiangong_xlsx`] and
 //! [`tiangong_pptx`] and adds no parser, no writer and no third-party
-//! dependency. Argument parsing, the FNV-1a content digest and the ZIP/DEFLATE
-//! part reader are hand-written standard-library code.
+//! dependency. Argument parsing and the FNV-1a content digest are hand-written
+//! standard-library code; ZIP parts are read through the workspace's `zip`
+//! dependency.
 //!
 //! # Subcommands
 //!
@@ -62,8 +63,6 @@ mod args;
 mod commands;
 mod console;
 mod digest;
-mod inflate;
-mod zipread;
 
 /// The exit code of a command that completed its work.
 pub const EXIT_OK: i32 = 0;

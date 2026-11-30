@@ -31,7 +31,7 @@ In scope:
 - hand-rolled argument parsing with `--flag value` and `--flag=value`, and a
   per-command flag table;
 - an FNV-1a 64 content digest, and a minimal ZIP central-directory reader plus a
-  raw DEFLATE decoder for `hash --part`;
+  `hash --part` reads those parts through the workspace's `zip` dependency;
 - human-readable output, a documented exit-code contract and a command reference.
 
 Out of scope, deliberately:
@@ -260,8 +260,6 @@ crates/tiangong-cli/
   src/args.rs         hand-rolled parser + per-command flag tables
   src/console.rs      captured stdout/stderr
   src/digest.rs       FNV-1a 64
-  src/zipread.rs      EOCD + central directory + local header reader
-  src/inflate.rs      raw DEFLATE decoder (stored/fixed/dynamic blocks)
   src/commands/       one module per subcommand
   tests/cli.rs        end-to-end command tests
 ```
@@ -272,16 +270,14 @@ argument that is not valid UTF-8 is reported by `main` as a usage error (exit 2)
 instead of making `std::env::args` panic, and stream writes are best-effort so a
 closed pipe cannot turn a finished command into a panic.
 
-The ZIP reader supports the ordinary non-ZIP64 layout with `stored` and
-`deflated` entries. ZIP64 records, encrypted entries and other compression
-methods are reported with a clear error and a nonzero exit code rather than being
-misread. The DEFLATE decoder is strict: over-subscribed Huffman codes, truncated
-streams, references before the start of the output and output longer than the
-declared size are all errors, so a wrong digest cannot be produced silently.
+`hash --part` opens the package with the same `zip` crate the format importers
+use, so the CLI adds no second ZIP or DEFLATE implementation. Malformed,
+encrypted or unsupported archives are reported by that shared reader with a
+clear error and a nonzero exit code instead of being misread.
 
 ## Verified
 
-`crates/tiangong-cli` adds 49 tests: 26 unit tests in the library and 23
+`crates/tiangong-cli` adds 41 tests: 18 unit tests in the library and 23
 end-to-end tests in `tests/cli.rs`. The packages are real: DOCX fixtures are
 written by the crate's own writer, XLSX/PPTX fixtures are assembled byte by byte
 with the `zip` dev-dependency, and one replace fixture is a hand-written
@@ -291,8 +287,7 @@ Unit tests cover: FNV-1a published vectors and change detection; argument
 parsing (`--flag value`, `--flag=value`, boolean flags not eating the next
 token, `--` terminator, single-dash rejection, unknown flag, duplicate flag,
 missing value, a value starting with a dash); console stream separation;
-DEFLATE stored/fixed blocks, truncation, bad complement, output cap; ZIP
-rejection of non-archives; the replacement function (all occurrences, missing
+ZIP rejection of non-archives; the replacement function (all occurrences, missing
 text, deletion); synthetic benchmark documents and numeric ranges.
 
 End-to-end tests cover:
@@ -324,21 +319,21 @@ End-to-end tests cover:
     text into a re-openable DOCX, and fails a `.doc` or a text file without
     creating an output.
 
-Existing suites stay green: 197 tests before this tranche, 246 after.
+Existing suites stay green: 197 tests before this tranche, 238 after.
 
 ## Untested
 
 - No Office-produced file was opened by the CLI tests; the fixtures are
   synthetic. One manual smoke run used a DOCX built by Python's `zipfile`, which
-  exercised the ZIP/DEFLATE path against a different producer, but it is not part
+  exercised the shared ZIP reader against a different producer, but it is not part
   of the test suite.
 - No GUI, no file dialog, no clipboard; the binary is headless by design.
 - No Windows-specific behaviour is exercised beyond compiling and running on this
   machine; CI (workflow Q) runs the same commands on Windows and Linux.
 - `hash --part` is not tested on a ZIP64, encrypted or `zstd`-compressed archive;
   those are rejected paths with unit-level coverage at most.
-- The DEFLATE decoder is tested through this crate's own fixtures and the manual
-  Python-produced archive; it is not a conformance suite and is not fuzzed.
+- The shared `zip` reader is not fuzzed here; its limits are those of the format
+  importers, which workflow R exercises against malicious archives.
 - Timings from `benchmark` are machine- and build-dependent and no threshold is
   asserted anywhere.
 - `replace` is not tested against tracked revisions, fields or drawings; those
@@ -376,6 +371,6 @@ Commands run from the worktree with
 | --- | --- |
 | `cargo fmt --all -- --check` | clean |
 | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| `cargo test --workspace` | 246 passed, 0 failed (197 before this tranche) |
+| `cargo test --workspace` | 238 passed, 0 failed (197 before this tranche) |
 | `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps` | clean |
 | `tiangong inspect/verify/hash/export/replace/validate/import/benchmark` on a Python-built DOCX | all commands exit as documented; FNV digests match Python's |

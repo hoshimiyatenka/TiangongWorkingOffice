@@ -8,18 +8,24 @@
 //!
 //! Prints an FNV-1a 64 digest of the whole file, or of the named ZIP parts. The
 //! digest is a change detector for regression tests, not a cryptographic
-//! fingerprint; see [`crate::digest`] for why.
+//! fingerprint; see [`crate::digest`] for why. Parts are read through the same
+//! `zip` crate the format importers use, so this command adds no second ZIP
+//! implementation to the workspace.
 
 use std::fs;
+use std::io::{Cursor, Read};
+
+use zip::ZipArchive;
 
 use crate::Failure;
 use crate::args::{FlagSpec, ParsedArgs};
 use crate::console::Console;
 use crate::digest::{self, DIGEST_NAME};
-use crate::zipread;
 
 const SYNTAX: &str = "hash <file> [--part <name>]...";
 const FLAGS: &[FlagSpec] = &[FlagSpec::value("part")];
+/// Caps a hostile archive so a wrong part name cannot flood the output.
+const AVAILABLE_PARTS_LIMIT: usize = 40;
 
 pub(crate) fn run(tokens: &[String], console: &mut Console) -> Result<i32, Failure> {
     let mut args = ParsedArgs::parse(tokens, "hash", FLAGS, SYNTAX)?;
@@ -38,29 +44,23 @@ pub(crate) fn run(tokens: &[String], console: &mut Console) -> Result<i32, Failu
             bytes.len()
         ));
     } else {
-        let entries = zipread::entries(&bytes).map_err(|error| {
-            Failure::command(format!("cannot read `{path}` as a ZIP package: {error}"))
-        })?;
         for part in &parts {
-            match entries.iter().find(|entry| entry.name() == part) {
-                Some(entry) => match zipread::read_entry(&bytes, entry) {
-                    Ok(data) => console.line(format!(
-                        "part  {}  {part}  ({} bytes, {})",
-                        digest::label(digest::fnv1a64(&data)),
-                        data.len(),
-                        entry.compression()
-                    )),
-                    Err(error) => {
-                        failed += 1;
-                        console.line(format!("error: part `{part}`: {error}"));
-                    }
-                },
-                None => {
+            match read_part(&bytes, part) {
+                Ok((data, compression)) => console.line(format!(
+                    "part  {}  {part}  ({} bytes, {compression})",
+                    digest::label(digest::fnv1a64(&data)),
+                    data.len()
+                )),
+                Err(PartError::Missing) => {
                     failed += 1;
                     console.line(format!(
                         "error: part `{part}` is not in the package; available parts: {}",
-                        available_parts(&entries)
+                        available_parts(&bytes)
                     ));
+                }
+                Err(PartError::Invalid(message)) => {
+                    failed += 1;
+                    console.line(format!("error: part `{part}`: {message}"));
                 }
             }
         }
@@ -76,16 +76,41 @@ pub(crate) fn run(tokens: &[String], console: &mut Console) -> Result<i32, Failu
     })
 }
 
+enum PartError {
+    Missing,
+    Invalid(String),
+}
+
+fn read_part(bytes: &[u8], part: &str) -> Result<(Vec<u8>, String), PartError> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| PartError::Invalid(error.to_string()))?;
+    let mut file = match archive.by_name(part) {
+        Ok(file) => file,
+        Err(zip::result::ZipError::FileNotFound) => return Err(PartError::Missing),
+        Err(error) => return Err(PartError::Invalid(error.to_string())),
+    };
+    let compression = format!("{:?}", file.compression()).to_ascii_lowercase();
+    let mut data = Vec::new();
+    file.read_to_end(&mut data)
+        .map_err(|error| PartError::Invalid(error.to_string()))?;
+    Ok((data, compression))
+}
+
 /// Lists the entry names, capped so a huge archive cannot flood the output.
-fn available_parts(entries: &[zipread::ZipEntry]) -> String {
-    const LIMIT: usize = 40;
-    let mut names = entries
-        .iter()
-        .take(LIMIT)
-        .map(|entry| entry.name().to_owned())
+fn available_parts(bytes: &[u8]) -> String {
+    let Ok(archive) = ZipArchive::new(Cursor::new(bytes)) else {
+        return "the file is not a readable ZIP package".to_owned();
+    };
+    let mut names = archive
+        .file_names()
+        .take(AVAILABLE_PARTS_LIMIT)
+        .map(str::to_owned)
         .collect::<Vec<_>>();
-    if entries.len() > LIMIT {
-        names.push(format!("... and {} more", entries.len() - LIMIT));
+    if archive.len() > AVAILABLE_PARTS_LIMIT {
+        names.push(format!(
+            "... and {} more",
+            archive.len() - AVAILABLE_PARTS_LIMIT
+        ));
     }
     names.join(", ")
 }
