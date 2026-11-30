@@ -1,0 +1,124 @@
+# 兼容性矩阵
+
+- 基线：`d384c03`（分支 `integration/phase3-gh`）
+- 作用：按 crate 汇总公开 API 面、支持的格式、保存/写回能力与 DOCX 可编辑范围，并列出平台、MSRV、依赖许可和不支持项。
+- 依据：各 crate 的 `src/lib.rs` 导出、`Cargo.toml`、`Cargo.lock`、`deny.toml`、[docx-editable-scope.md](docx-editable-scope.md) 与对应工作流报告。未执行或未记录的验证不写成结论。
+
+## 1. 工作区事实
+
+| 项目 | 值 | 来源 |
+| --- | --- | --- |
+| 包版本 | `0.1.0` | `Cargo.toml` `[workspace.package]` |
+| Rust edition | 2024 | 同上 |
+| MSRV | `rust-version = "1.85"`（声明值；CI 无专门的 1.85 构建，见 [Q-ci.md](../workflows/Q-ci.md)） | 同上 |
+| 许可 | `AGPL-3.0-only`（仅第 3 版）+ 第 7(b) 节署名条款 | `Cargo.toml`、[LICENSE](../../LICENSE)、[LICENSE-ATTRIBUTION.md](../../LICENSE-ATTRIBUTION.md) |
+| resolver | 3 | `Cargo.toml` |
+| 工作区成员 | `tiangong-docx`、`tiangong-xlsx`、`tiangong-pptx`、`tiangong-session`、`tiangong-cli` | `Cargo.toml` |
+| CI 平台 | `windows-latest`、`ubuntu-latest` | [.github/workflows/ci.yml](../../.github/workflows/ci.yml) |
+| 本机特殊要求 | Windows 构建需 `RUSTFLAGS='-C link-arg=-LD:/001_TiangongWorkingOffice/target/mingw-shim'`；CI 不使用该垫片 | 各工作流 `Validation` 小节、`ci.yml` 注释 |
+
+## 2. 格式与能力总览
+
+| 能力 | DOCX | XLSX | PPTX |
+| --- | --- | --- | --- |
+| 打开/解析 | 是（WordprocessingML；解析接受 transitional 与 strict 命名空间） | 是，只读（SpreadsheetML；过渡与 strict 关系类型） | 是，只读（PresentationML；过渡与 strict 关系类型） |
+| 文本编辑 | 是，范围项 1–10（见 §4） | 否 | 否 |
+| 保真写回 | 是（只重写变化的 `<w:t>`，其余部件逐字节复制） | 否 | 否 |
+| 新建最小包 | 是（纯文本 DOCX，`write_new_docx` / `write_as_new_docx`） | 否 | 否 |
+| 渲染/GUI | 否 | 否 | 否 |
+| 真实 Office 重开验收 | 未自动化验证（本机 COM 返回 `0xFFF40005`，见 [D](../workflows/D-office-acceptance.md)；`6cdd285` 的 Validation 有一次 WPS 手工重开的文字记录） | 未执行 | 未执行 |
+
+格式识别由 `tiangong-session` 负责：扩展名只是线索，以 `[Content_Types].xml` 的主部件内容类型为准；`.doc`/`.xls`/`.ppt` 旧二进制格式在读取前拒绝；`.docm`、`.xlsb` 等会被识别为对应家族但导入失败（见 [M-session.md](../workflows/M-session.md)）。`tiangong-docx` 也能导入严格 OOXML 关系/元素命名空间；XLSX/PPTX 按本地名匹配 transitional 与 strict 元素。
+
+## 3. 各 crate 的公开 API 面与写回能力
+
+### 3.1 `tiangong-docx`
+
+- **公开类型**：`Document`、`Paragraph`、`TextRun`；`ImportedDocx`、`ParagraphLocation`、`HeaderFooterKind`、`DocxError`；`FidelityWarning`；`Capability`、`CapabilityId`、`CapabilityState`；编辑器类型 `Editor`、`EditCommand`、`EditOutcome`、`BatchOutcome`、`EditError`、`TextPosition`、`TextRange`、`HistoryStats` 及常量 `DEFAULT_HISTORY_BUDGET_BYTES`、`DEFAULT_MAX_HISTORY_TRANSACTIONS`。
+- **公开函数**：`import_docx`、`import_docx_file`、`write_new_docx`、`write_new_docx_file`。
+- **`ImportedDocx` 方法**：`document`/`document_mut`/`into_document`、`replace_document`、`paragraph_locations`、`source_path`、`warnings`、`capabilities`、`capability`、`write_as_new_docx`、`write_fidelity_copy`、`write_fidelity_copy_file`。
+- **支持格式**：DOCX（`.docx`）。旧二进制 `.doc` 与宏启用 `.docm` 不属于可导入范围（会话层拒绝或导入失败）。
+- **写回能力**：两种策略共用临时文件—结构校验—替换的原子写入；失败保留原目标。保真写回只改变化段落的文本节点；新建导出只写纯文本正文（页眉/页脚/注释/批注段落会作为正文写入新包）。
+- **文档**：[docx-editable-scope.md](docx-editable-scope.md)、[document-model.md](document-model.md)、[H](../workflows/H-docx-write-strategy.md)。
+
+### 3.2 `tiangong-xlsx`
+
+- **公开类型**：`CellAddress`、`CellRange`、`MAX_COLUMN_INDEX`、`MAX_ROW_INDEX`；`XlsxError`、`XlsxWarning`；`ImportedXlsx`；模型 `Cell`、`CellAlignment`、`CellFormat`、`CellValue`、`ColumnInfo`、`Formula`、`FormulaKind`、`PaneState`、`PreservedPart`、`PreservedPartKind`、`RowInfo`、`Sheet`、`SheetKind`、`SheetPane`、`SheetRelationship`、`SheetRelationshipKind`、`SheetVisibility`、`Styles`、`TargetMode`、`Workbook`、`Worksheet`；`limits` 模块的部件大小上限。
+- **公开函数**：`import_xlsx`、`import_xlsx_file`。
+- **支持格式**：XLSX（`.xlsx`，以及只读导入的宏启用 `.xlsm`，带警告）。`.xlsb`/`.xls` 不支持。
+- **写回能力**：**无**。包字节只作为内存快照保留，供未来编辑 tranche 复用；会话层所有保存入口在触碰目标前返回 `UnsupportedSave`。
+- **文档**：[I-xlsx-readonly.md](../workflows/I-xlsx-readonly.md)。
+
+### 3.3 `tiangong-pptx`
+
+- **公开类型**：`PptxError`、`PptxWarning`；`ImportedPptx`；模型 `Presentation`、`Slide`、`SlideSize`、`Shape`、`AutoShape`、`Picture`、`GroupShape`、`GraphicFrame`、`GraphicFrameKind`、`UnsupportedShape`、`ShapeCommon`、`ShapeKind`、`Transform`、`Emu`、`Point`、`Size`、`TextBody`、`Paragraph`、`Run`、`RunKind`、`RunProperties`、`TextAlignment`、`Placeholder`、`Background`、`Color`、`Theme`、`ThemeColor`、`ThemeColors`、`LayoutRef`、`MasterRef`、`Notes`、`NotesMasterRef`、`PptxRelationship`、`PptxRelationshipKind`、`PreservedPart`、`PreservedPartKind`、`TargetMode` 等；`limits` 模块。
+- **公开函数**：`import_pptx`、`import_pptx_file`。
+- **支持格式**：PPTX（`.pptx`）。`.ppt` 旧二进制格式在读取前拒绝。
+- **写回能力**：**无**。`ImportedPptx::package()` 与输入逐字节相同，供未来保真写回；会话层保存返回 `UnsupportedSave`。
+- **文档**：[K-pptx-readonly.md](../workflows/K-pptx-readonly.md)。
+
+### 3.4 `tiangong-session`
+
+- **公开类型**：`Session`；`SessionDocument`、`DocumentState`、`SaveState`；`DocumentFormat`、`DetectedFormat`、`FormatEvidence`、`LegacyFormat`；`FormatDetectError`、`FormatError`、`SessionError`、`SessionWarning`；`RecentFiles`、`DEFAULT_RECENT_FILES_CAPACITY`；`AutoSaveHook`、`AutosaveDecision`、`AutosaveOutcome`、`AutosavePolicy`；`LockProbe`。
+- **公开函数**：`detect_format`、`detect_format_bytes`、`probe_writable`。
+- **写回能力**：Word 走保真保存；`save_as_new_docx` 为有损导出且不改会话状态；XLSX/PPTX 一律 `UnsupportedSave`；目标扩展名与内容家族不符时 `ExtensionMismatch`。
+- **文档**：[M-session.md](../workflows/M-session.md)。
+
+### 3.5 `tiangong-cli`
+
+- **公开类型**：`CommandOutcome`；常量 `EXIT_OK`、`EXIT_FAILURE`、`EXIT_USAGE`。
+- **公开函数**：`run(&[String]) -> CommandOutcome`；二进制 `tiangong`（`src/main.rs` 薄包装）。
+- **子命令**：`inspect`、`verify`、`hash`、`export`、`replace`、`benchmark`、`validate`、`import`。只有 `export`/`replace`/`import` 会写 DOCX 文件；`validate` 只在内存中重序列化；没有任何 XLSX/PPTX 写入路径。
+- **依赖**：组合前四个 crate，外加工作区同版本 `zip`（读取 `hash --part`）；无自行实现的 XML/OPC 解析器。
+- **文档**：[N-cli.md](../workflows/N-cli.md)。
+
+## 4. DOCX 可编辑范围矩阵（12 项）
+
+完整规则（导入模型、编辑规则、保真写回规则、不支持场景、警告文本）见 [docx-editable-scope.md §2](docx-editable-scope.md)。下表是该矩阵的摘要。
+
+| # | 项 | 状态 | 一句话说明 |
+| --- | --- | --- | --- |
+| 1 | [普通正文段落](docx-editable-scope.md) | Editable | 段落文本按字素簇编辑，只重写变化的 `<w:t>`；不能增删/重排段落。 |
+| 2 | [基础字符样式](docx-editable-scope.md) | Editable | 文本可编辑，`w:rPr`（样式、粗斜体、颜色、字号、字体）逐字节保留；不能在模型中新增独立格式 run。 |
+| 3 | [段落样式](docx-editable-scope.md) | Editable | 文本可编辑，`w:pPr` 逐字节保留；修改 `styles.xml` 不属于写回范围。 |
+| 4 | [超链接](docx-editable-scope.md) | Editable | 链接文本可编辑；`r:id`/`w:anchor` 与链接标记只读，不能新增链接或改目标。 |
+| 5 | [书签](docx-editable-scope.md) | Editable | 标记内外文本可编辑；书签名称、id、数量只读。 |
+| 6 | [简单列表](docx-editable-scope.md) | Editable | 列表段落文本可编辑；`numPr` 与 `numbering.xml` 逐字节保留，层级/增删段落属结构编辑。 |
+| 7 | [表格文本](docx-editable-scope.md) | Editable | 单元格段落文本可编辑；表格、行列、宽度、合并、边框等结构只读。 |
+| 8 | [页眉页脚文本](docx-editable-scope.md) | Editable（至少一个被引用部件成功导入）/ PreservedReadOnly | 页眉/页脚段落文本可编辑；新增/删除页眉页脚、改节引用属结构编辑。 |
+| 9 | [脚注和尾注](docx-editable-scope.md) | Editable（被引用注释部件成功导入）/ Unsupported | 注释段落文本可编辑；注释 id、分隔符注、编号设置只读。 |
+| 10 | [批注](docx-editable-scope.md) | Editable（正文引用且批注部件成功导入）/ PreservedReadOnly | 批注文本可编辑；作者/日期/锚点/引用只读。 |
+| 11 | [修订模式](docx-editable-scope.md) | **Unsupported（刻意）** | 含 `w:ins`/`w:del` 等修订标记的段落退出模型；接受/拒绝修订需要修订栈与结果重排，与当前“段落身份 + 文本槽”模型不兼容。 |
+| 12 | [字段和目录](docx-editable-scope.md) | **Unsupported（刻意）** | 含 `w:fldSimple`/`w:fldChar`/`w:instrText` 的段落退出模型；更新字段/目录需要重算并替换结果 run，改变 run 结构。 |
+
+图片/绘图/嵌入对象与公式同属 `Unsupported`（附录项）：整段逐字节保留，只检测并告警。能力列表是导入时快照，保真保存不改写它。
+
+## 5. 依赖与许可
+
+运行时依赖（`Cargo.lock` 实际解析版本）：
+
+| 依赖 | 声明 | 锁定版本 | 用于 |
+| --- | --- | --- | --- |
+| `quick-xml` | `0.37.2` | 0.37.5 | docx/xlsx/pptx 的 XML 解析 |
+| `similar` | `3.2.1` | 3.2.1 | docx 计算变化文本节点 |
+| `zip` | `2.2.2`（仅 `deflate`） | 2.6.1 | 四个 crate 读写 OPC 包（cli 仅读取 `hash --part`） |
+| `unicode-segmentation` | `1.12.0` | 1.13.3 | docx 字素簇坐标 |
+| `tempfile`（dev） | `3.20.0` | 3.27.0 | 文件级测试 |
+| `sha2`（dev） | `0.10.9` | 0.10.9 | 测试比较部件哈希 |
+| `roxmltree`（dev） | `0.21.2` | 0.21.2 | 独立 XML 良构校验 |
+
+- `tiangong-session` 不引入任何第三方依赖；`tiangong-cli` 只把工作区已在用的同版本 `zip` 变为直接依赖，不新增第三方包。
+- `deny.toml` 的许可允许列表：`MIT`、`Apache-2.0`、`Apache-2.0 WITH LLVM-exception`、`Unicode-3.0`、`0BSD`、`Zlib`、`Unlicense`、`AGPL-3.0-only`；`wildcards = "deny"`，`multiple-versions = "warn"`，无 per-crate 例外。
+- 许可检查只在 CI 的 Linux job 运行（`cargo deny check licenses bans`）。`advisories` 不在 CI 门禁内；按 [Q-ci.md](../workflows/Q-ci.md) 记录，本地运行当前报告 8 条 RustSec 公告（`quick-xml` 0.37.5 与 `zip` 2.6.1），修复依赖升级，属于后续依赖工作流。
+
+## 6. 不支持 / 已知限制（跨 crate 汇总）
+
+- **没有 XLSX/PPTX 写入器**：两者只能导入与检查；会话层保存返回 `UnsupportedSave`，CLI 的 `export`/`replace`/`import` 只产出 DOCX。
+- **没有 GUI**：工作区没有窗口、输入法、排版渲染或安装包；CLI 是唯一前端。
+- **DOCX 不编辑修订、字段与目录**（第 11–12 项）；图片、绘图、公式只保留不编辑；超链接目标、书签名称、列表层级、表格结构、页眉页脚/注释/批注的结构与元数据都只读。
+- **没有可复现的真实 Office 验收**：本机 Word/WPS COM 自动化打开失败（`0xFFF40005`），所有自动化测试样本都是合成包；`6cdd285` 的 Validation 只有一条“WPS 实机重开一致”的文字记录，没有随仓库保存的样本、步骤或截图。可脚本化的验收仍待外部机器（D 报告、`scripts/office/*.ps1`）。
+- **测试不含 Office/LibreOffice 产物**：XLSX/PPTX 只用测试内构造的最小包验证；LibreOffice、Google Sheets、加密包等生产者未覆盖（I/K 的 Untested 小节）。
+- **无 MSRV 构建**：声明 1.85，CI 跟随 stable；没有 1.85 专用 job。
+- **依赖公告未门禁**：见 §5，`cargo deny check advisories` 当前会失败，修复需要升级 `quick-xml`/`zip`。
+- **会话层限制**：最近文件不持久化、无崩溃恢复发现、无跨保存撤销；保存目标只校验扩展名而不重新嗅探内容；`revert` 无冲突检测；占用探测是尽力而为（安全 Rust 无法申请 Win32 共享模式）。
+- **CLI 限制**：`hash` 是 FNV-1a 64 非加密摘要（SHA-256 需新依赖，属后续决策）；`replace` 不支持跨段或 CR/LF；`validate` 只比较段落文本；输出无 JSON/静默模式；`hash --part` 仅支持非 ZIP64 的 stored/deflated 条目。
