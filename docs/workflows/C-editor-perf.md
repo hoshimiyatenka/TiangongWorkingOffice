@@ -1,5 +1,9 @@
 # 编辑器性能与峰值内存基准（工作流 C）
 
+> 注意：本文件表格中的数字在旧工作树 `6cdd285` 上测得，未覆盖 `slot_bounds`。正确基线
+> `a9725fd`（含结构性编辑修复 `e5a34d9`）的重测数据见
+> [C-editor-perf-remeasured.md](C-editor-perf-remeasured.md)，本文件仅保留方法说明与原始记录。
+
 分支：`wf/c-editor-perf`。基线提交：`a9725fd`（本工作树基于 `6cdd285`，即纯文字 DOCX 读写与编辑内核）。
 
 本文件记录 `tiangong-docx` 编辑器内核的可复现性能与内存测量：结论、方法、原始数据、建议回归阈值和已知限制。除 `crates/tiangong-docx/Cargo.toml` 与新增的 `benches/editor_perf.rs` 外，本次改动不涉及 `src/`、不改变公开接口、不引入任何新依赖。
