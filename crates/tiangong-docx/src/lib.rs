@@ -40,7 +40,7 @@ pub use docx::{
     DocxError, ImportedDocx, import_docx, import_docx_file, write_new_docx, write_new_docx_file,
 };
 pub use editor::{
-    DEFAULT_HISTORY_BUDGET_BYTES, DEFAULT_MAX_HISTORY_TRANSACTIONS, EditError, EditOutcome, Editor,
-    HistoryStats, TextPosition, TextRange,
+    BatchOutcome, DEFAULT_HISTORY_BUDGET_BYTES, DEFAULT_MAX_HISTORY_TRANSACTIONS, EditCommand,
+    EditError, EditOutcome, Editor, HistoryStats, TextPosition, TextRange,
 };
 pub use fidelity::FidelityWarning;

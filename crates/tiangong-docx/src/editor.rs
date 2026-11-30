@@ -159,6 +159,84 @@ impl EditOutcome {
     }
 }
 
+/// One text-editing command that can be applied as data.
+///
+/// Commands are the stable interface a frontend or batch driver uses instead of
+/// calling individual methods, so operations can be recorded, replayed in tests
+/// and grouped into transactions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditCommand {
+    /// Inserts text at a caret.
+    Insert {
+        /// Caret position.
+        at: TextPosition,
+        /// Text to insert. Line breaks become paragraph boundaries.
+        text: String,
+    },
+    /// Deletes a non-empty range.
+    Delete {
+        /// Half-open range to delete.
+        range: TextRange,
+    },
+    /// Replaces a range with text.
+    Replace {
+        /// Half-open range to replace.
+        range: TextRange,
+        /// Replacement text. Line breaks become paragraph boundaries.
+        text: String,
+    },
+    /// Inserts one paragraph boundary at a caret.
+    SplitParagraph {
+        /// Caret position.
+        at: TextPosition,
+    },
+    /// Merges a paragraph with the following one.
+    MergeParagraph {
+        /// Paragraph to merge with its successor.
+        paragraph: usize,
+    },
+}
+
+/// The result of applying a command batch.
+///
+/// A successful batch records one undo transaction covering every effective
+/// command, so a single [`Editor::undo`] reverts the whole batch. A failed batch
+/// leaves the document and both history stacks unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchOutcome {
+    changed: bool,
+    selection: Option<TextRange>,
+    outcomes: Vec<EditOutcome>,
+}
+
+impl BatchOutcome {
+    /// Returns `true` when at least one command changed the document.
+    #[must_use]
+    pub fn changed(&self) -> bool {
+        self.changed
+    }
+
+    /// Returns the selection after the last command, or `None` for an empty batch.
+    #[must_use]
+    pub fn selection(&self) -> Option<TextRange> {
+        self.selection
+    }
+
+    /// Returns the per-command outcomes in application order.
+    #[must_use]
+    pub fn outcomes(&self) -> &[EditOutcome] {
+        &self.outcomes
+    }
+
+    fn empty() -> Self {
+        Self {
+            changed: false,
+            selection: None,
+            outcomes: Vec::new(),
+        }
+    }
+}
+
 /// A rejected edit. Recoverable errors never mutate the document or history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditError {
@@ -238,6 +316,7 @@ pub struct Editor {
     history_budget_bytes: usize,
     max_history_transactions: usize,
     history_logical_bytes: usize,
+    defer_history_trim: bool,
 }
 
 impl Editor {
@@ -285,6 +364,7 @@ impl Editor {
             history_budget_bytes,
             max_history_transactions,
             history_logical_bytes: 0,
+            defer_history_trim: false,
         }
     }
 
@@ -452,11 +532,117 @@ impl Editor {
         self.replace(range, "")
     }
 
+    /// Applies one data command.
+    pub fn apply(&mut self, command: EditCommand) -> Result<EditOutcome, EditError> {
+        self.dispatch(command)
+    }
+
+    /// Applies commands as one atomic batch.
+    ///
+    /// On success the effective commands are coalesced into a single undo
+    /// transaction, so one [`Editor::undo`] reverts the whole batch. If any
+    /// command fails, every command already applied by this batch is reversed
+    /// and the document, undo stack and redo stack are left exactly as they were
+    /// before the call. The batch never clones the document.
+    pub fn apply_batch<I>(&mut self, commands: I) -> Result<BatchOutcome, EditError>
+    where
+        I: IntoIterator<Item = EditCommand>,
+    {
+        let commands = commands.into_iter().collect::<Vec<_>>();
+        if commands.is_empty() {
+            return Ok(BatchOutcome::empty());
+        }
+
+        let undo_base = self.undo.len();
+        let bytes_base = self.history_logical_bytes;
+        let redo_base = std::mem::take(&mut self.redo);
+        let redo_bytes = redo_base.iter().fold(0usize, |total, entry| {
+            total.saturating_add(entry.logical_bytes)
+        });
+        self.history_logical_bytes = self.history_logical_bytes.saturating_sub(redo_bytes);
+        self.defer_history_trim = true;
+
+        let mut outcomes = Vec::with_capacity(commands.len());
+        let mut failure = None;
+        for command in commands {
+            match self.dispatch(command) {
+                Ok(outcome) => outcomes.push(outcome),
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
+            }
+        }
+        self.defer_history_trim = false;
+
+        if let Some(error) = failure {
+            while self.undo.len() > undo_base {
+                self.revert_last_transaction();
+            }
+            self.redo = redo_base;
+            self.history_logical_bytes = bytes_base;
+            return Err(error);
+        }
+
+        if self.undo.len() == undo_base {
+            // Every command was a no-op, so the redo branch must survive.
+            self.redo = redo_base;
+            self.history_logical_bytes = bytes_base;
+            let selection = outcomes.last().map(|outcome| outcome.selection());
+            return Ok(BatchOutcome {
+                changed: false,
+                selection,
+                outcomes,
+            });
+        }
+
+        let added = self.undo.drain(undo_base..).collect::<Vec<_>>();
+        let mut merged_commands = Vec::new();
+        let mut merged_slot_changes = Vec::new();
+        let mut logical_bytes = 0usize;
+        for transaction in &added {
+            merged_commands.extend(transaction.commands.iter().cloned());
+            merged_slot_changes.extend(transaction.slot_changes.iter().cloned());
+            logical_bytes = logical_bytes.saturating_add(transaction.logical_bytes);
+        }
+        let composite = HistoryTransaction {
+            before: added.first().expect("batch recorded at least one").before,
+            after: added.last().expect("batch recorded at least one").after,
+            commands: merged_commands,
+            logical_bytes,
+            slot_changes: merged_slot_changes,
+        };
+        // `history_logical_bytes` already counts the drained transactions, so
+        // pushing the composite (same total payload) keeps it accurate.
+        self.undo.push_back(composite);
+        self.trim_history();
+
+        let changed = outcomes.iter().any(|outcome| outcome.changed());
+        let selection = outcomes.last().map(|outcome| outcome.selection());
+        Ok(BatchOutcome {
+            changed,
+            selection,
+            outcomes,
+        })
+    }
+
+    fn dispatch(&mut self, command: EditCommand) -> Result<EditOutcome, EditError> {
+        match command {
+            EditCommand::Insert { at, text } => self.insert(at, text),
+            EditCommand::Delete { range } => self.delete(range),
+            EditCommand::Replace { range, text } => self.replace(range, text),
+            EditCommand::SplitParagraph { at } => self.split_paragraph(at),
+            EditCommand::MergeParagraph { paragraph } => self.merge_paragraph(paragraph),
+        }
+    }
+
     /// Undoes the newest transaction in exact reverse command order.
     pub fn undo(&mut self) -> Option<EditOutcome> {
         let transaction = self.undo.pop_back()?;
         self.apply_reverse(&transaction.commands);
-        self.apply_slot_change_reverse(&transaction.slot_change);
+        for change in transaction.slot_changes.iter().rev() {
+            self.apply_slot_change_reverse(change);
+        }
         let outcome = EditOutcome::changed_with_selection(transaction.before);
         self.redo.push_back(transaction);
         Some(outcome)
@@ -467,7 +653,9 @@ impl Editor {
     pub fn redo(&mut self) -> Option<EditOutcome> {
         let transaction = self.redo.pop_back()?;
         self.apply_forward(&transaction.commands);
-        self.apply_slot_change_forward(&transaction.slot_change);
+        for change in &transaction.slot_changes {
+            self.apply_slot_change_forward(change);
+        }
         let outcome = EditOutcome::changed_with_selection(transaction.after);
         self.undo.push_back(transaction);
         Some(outcome)
@@ -719,9 +907,17 @@ impl Editor {
             .history_logical_bytes
             .saturating_add(transaction.logical_bytes);
         self.undo.push_back(transaction);
-        // Evicting an undo transaction only discards its ability to be undone.
-        // Paragraph slot bounds already reflect every applied edit, so the
-        // saved copy stays correct without retaining per-edit text.
+        if !self.defer_history_trim {
+            self.trim_history();
+        }
+    }
+
+    /// Evicts the oldest undo transactions until both limits are satisfied.
+    ///
+    /// Evicting an undo transaction only discards its ability to be undone.
+    /// Paragraph slot bounds already reflect every applied edit, so the saved
+    /// copy stays correct without retaining per-edit text.
+    fn trim_history(&mut self) {
         while (self.history_budget_bytes == 0
             || self.history_logical_bytes > self.history_budget_bytes
             || self.undo.len() > self.max_history_transactions)
@@ -732,6 +928,17 @@ impl Editor {
                 .history_logical_bytes
                 .saturating_sub(removed.logical_bytes);
         }
+    }
+
+    fn revert_last_transaction(&mut self) -> bool {
+        let Some(transaction) = self.undo.pop_back() else {
+            return false;
+        };
+        self.apply_reverse(&transaction.commands);
+        for change in transaction.slot_changes.iter().rev() {
+            self.apply_slot_change_reverse(change);
+        }
+        true
     }
 
     fn apply_forward(&mut self, commands: &[PatchCommand]) {
@@ -900,7 +1107,7 @@ struct HistoryTransaction {
     before: TextRange,
     after: TextRange,
     logical_bytes: usize,
-    slot_change: SlotChange,
+    slot_changes: Vec<SlotChange>,
 }
 
 impl HistoryTransaction {
@@ -918,7 +1125,7 @@ impl HistoryTransaction {
             before,
             after,
             logical_bytes,
-            slot_change,
+            slot_changes: vec![slot_change],
         }
     }
 }
@@ -1499,5 +1706,187 @@ mod tests {
         assert_eq!(editor.history_stats().logical_bytes, 1);
         editor.undo().unwrap();
         assert_eq!(paragraph_texts(&editor), [long]);
+    }
+
+    #[test]
+    fn apply_dispatches_every_command_variant() {
+        let original = document(vec![paragraph(&["ab"]), paragraph(&["cd"])]);
+        let mut editor = Editor::new(original.clone());
+
+        editor
+            .apply(EditCommand::Insert {
+                at: TextPosition::new(0, 1),
+                text: "X".to_owned(),
+            })
+            .unwrap();
+        assert_eq!(paragraph_texts(&editor), ["aXb", "cd"]);
+
+        editor
+            .apply(EditCommand::Replace {
+                range: TextRange::new(TextPosition::new(0, 0), TextPosition::new(0, 1)),
+                text: "Y".to_owned(),
+            })
+            .unwrap();
+        assert_eq!(paragraph_texts(&editor), ["YXb", "cd"]);
+
+        editor
+            .apply(EditCommand::Delete {
+                range: TextRange::new(TextPosition::new(0, 1), TextPosition::new(0, 2)),
+            })
+            .unwrap();
+        assert_eq!(paragraph_texts(&editor), ["Yb", "cd"]);
+
+        editor
+            .apply(EditCommand::SplitParagraph {
+                at: TextPosition::new(1, 1),
+            })
+            .unwrap();
+        assert_eq!(paragraph_texts(&editor), ["Yb", "c", "d"]);
+
+        editor
+            .apply(EditCommand::MergeParagraph { paragraph: 0 })
+            .unwrap();
+        assert_eq!(paragraph_texts(&editor), ["Ybc", "d"]);
+
+        while editor.undo().is_some() {}
+        assert_eq!(editor.document(), &original);
+        while editor.redo().is_some() {}
+        assert_eq!(paragraph_texts(&editor), ["Ybc", "d"]);
+    }
+
+    #[test]
+    fn successful_batch_is_a_single_undo_transaction() {
+        let original = document(vec![paragraph(&["abc"])]);
+        let mut editor = Editor::new(original.clone());
+        let before = editor.history_stats().undo_transactions;
+
+        let outcome = editor
+            .apply_batch([
+                EditCommand::Insert {
+                    at: TextPosition::new(0, 1),
+                    text: "X".to_owned(),
+                },
+                EditCommand::Replace {
+                    range: TextRange::new(TextPosition::new(0, 0), TextPosition::new(0, 1)),
+                    text: "Y".to_owned(),
+                },
+                EditCommand::SplitParagraph {
+                    at: TextPosition::new(0, 2),
+                },
+            ])
+            .unwrap();
+
+        assert!(outcome.changed());
+        assert_eq!(outcome.outcomes().len(), 3);
+        assert_eq!(paragraph_texts(&editor), ["YX", "bc"]);
+        assert_eq!(editor.history_stats().undo_transactions, before + 1);
+
+        editor.undo().unwrap();
+        assert_eq!(editor.document(), &original);
+        assert!(!editor.can_undo());
+
+        editor.redo().unwrap();
+        assert_eq!(paragraph_texts(&editor), ["YX", "bc"]);
+    }
+
+    #[test]
+    fn failed_batch_rolls_back_document_and_history() {
+        let mut editor = Editor::new(document(vec![paragraph(&["abc"])]));
+        editor.insert(TextPosition::new(0, 1), "X").unwrap();
+        let stats = editor.history_stats();
+
+        let error = editor
+            .apply_batch([
+                EditCommand::Insert {
+                    at: TextPosition::new(0, 5),
+                    text: "Z".to_owned(),
+                },
+                EditCommand::Insert {
+                    at: TextPosition::new(9, 0),
+                    text: "Q".to_owned(),
+                },
+            ])
+            .unwrap_err();
+
+        assert!(matches!(error, EditError::InvalidPosition(_)));
+        assert_eq!(paragraph_texts(&editor), ["aXbc"]);
+        assert_eq!(editor.history_stats(), stats);
+
+        editor.undo().unwrap();
+        assert_eq!(paragraph_texts(&editor), ["abc"]);
+        assert!(!editor.can_undo());
+    }
+
+    #[test]
+    fn failed_batch_preserves_a_redo_branch() {
+        let mut editor = Editor::new(document(vec![paragraph(&["abc"])]));
+        editor.insert(TextPosition::new(0, 1), "X").unwrap();
+        editor.undo().unwrap();
+        assert!(editor.can_redo());
+        let stats = editor.history_stats();
+
+        let error = editor
+            .apply_batch([
+                EditCommand::Insert {
+                    at: TextPosition::new(0, 0),
+                    text: "Y".to_owned(),
+                },
+                EditCommand::MergeParagraph { paragraph: 0 },
+            ])
+            .unwrap_err();
+
+        assert!(matches!(
+            error,
+            EditError::CannotMergeLastParagraph { paragraph: 0 }
+        ));
+        assert_eq!(paragraph_texts(&editor), ["abc"]);
+        assert_eq!(editor.history_stats(), stats);
+        assert!(editor.can_redo());
+
+        editor.redo().unwrap();
+        assert_eq!(paragraph_texts(&editor), ["aXbc"]);
+    }
+
+    #[test]
+    fn noop_batch_preserves_a_redo_branch() {
+        let mut editor = Editor::new(document(vec![paragraph(&["abc"])]));
+        editor.insert(TextPosition::new(0, 1), "X").unwrap();
+        editor.undo().unwrap();
+        let stats = editor.history_stats();
+
+        let outcome = editor
+            .apply_batch([
+                EditCommand::Replace {
+                    range: TextRange::caret(TextPosition::new(0, 0)),
+                    text: String::new(),
+                },
+                EditCommand::Insert {
+                    at: TextPosition::new(0, 0),
+                    text: String::new(),
+                },
+            ])
+            .unwrap();
+
+        assert!(!outcome.changed());
+        assert_eq!(
+            outcome.selection(),
+            Some(TextRange::caret(TextPosition::new(0, 0)))
+        );
+        assert_eq!(editor.history_stats(), stats);
+        assert!(editor.can_redo());
+        editor.redo().unwrap();
+        assert_eq!(paragraph_texts(&editor), ["aXbc"]);
+    }
+
+    #[test]
+    fn empty_batch_is_a_noop_without_selection() {
+        let mut editor = Editor::new(document(vec![paragraph(&["abc"])]));
+        let outcome = editor
+            .apply_batch(std::iter::empty::<EditCommand>())
+            .unwrap();
+        assert!(!outcome.changed());
+        assert_eq!(outcome.selection(), None);
+        assert!(outcome.outcomes().is_empty());
+        assert!(!editor.can_undo());
     }
 }
