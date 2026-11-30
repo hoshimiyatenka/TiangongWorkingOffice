@@ -35,7 +35,7 @@ mod docx;
 mod editor;
 mod fidelity;
 
-pub use document::{Document, Paragraph, ParagraphId, TextRun};
+pub use document::{Document, Paragraph, TextRun};
 pub use docx::{
     DocxError, ImportedDocx, import_docx, import_docx_file, write_new_docx, write_new_docx_file,
 };

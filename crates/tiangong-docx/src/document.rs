@@ -65,17 +65,11 @@ impl Document {
 /// index, so identities from different imports cannot collide. Identities are
 /// preserved by editing operations, so a save can detect paragraph reordering
 /// or replacement instead of writing text into the wrong original location.
-/// They are metadata and are ignored by [`Paragraph`] equality.
+/// This is crate-internal metadata and is ignored by [`Paragraph`] equality.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ParagraphId(u64);
+pub(crate) struct ParagraphId(u64);
 
 impl ParagraphId {
-    /// Returns the packed numeric identity.
-    #[must_use]
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-
     pub(crate) fn from_import(import: u64, index: usize) -> Self {
         let index = u32::try_from(index).unwrap_or(u32::MAX);
         Self((import << 32) | u64::from(index))
@@ -152,9 +146,8 @@ impl Paragraph {
     }
 
     /// Returns the imported paragraph identity, if this value came from a DOCX
-    /// import.
-    #[must_use]
-    pub const fn id(&self) -> Option<ParagraphId> {
+    /// import. This is internal metadata; ordinary callers use paragraph text.
+    pub(crate) const fn id(&self) -> Option<ParagraphId> {
         self.id
     }
 
@@ -212,5 +205,76 @@ impl TextRun {
     #[must_use]
     pub fn text_mut(&mut self) -> &mut String {
         &mut self.text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(text: &str) -> TextRun {
+        TextRun::new(text)
+    }
+
+    #[test]
+    fn paragraph_equality_ignores_identity_and_slot_bounds() {
+        let visible = Paragraph::from_runs([run("abc")]);
+        let imported = Paragraph::from_runs_with_id_and_bounds(
+            vec![run("abc")],
+            ParagraphId::from_import(7, 0),
+            vec![0, 3],
+        );
+        assert_eq!(visible, imported);
+        assert_ne!(visible, Paragraph::from_runs([run("abd")]));
+    }
+
+    #[test]
+    fn document_equality_ignores_metadata() {
+        let visible = Document::from_paragraphs([Paragraph::from_runs([run("x")])]);
+        let imported = Document::from_paragraphs([Paragraph::from_runs_with_id(
+            vec![run("x")],
+            ParagraphId::from_import(9, 0),
+        )]);
+        assert_eq!(visible, imported);
+    }
+
+    #[test]
+    fn public_constructors_produce_no_metadata() {
+        let paragraph = Paragraph::from_runs([run("x")]);
+        assert!(paragraph.id().is_none());
+        assert!(paragraph.slot_bounds().is_none());
+
+        let empty = Paragraph::new();
+        assert!(empty.id().is_none());
+        assert!(empty.slot_bounds().is_none());
+
+        let document = Document::from_paragraphs([Paragraph::new()]);
+        assert!(document.paragraphs()[0].id().is_none());
+        assert!(document.paragraphs()[0].slot_bounds().is_none());
+    }
+
+    #[test]
+    fn empty_paragraph_and_explicit_empty_run_are_distinct_run_structures() {
+        // Equality tracks run structure because runs carry formatting spans;
+        // callers that only need text should concatenate run text themselves.
+        let no_runs = Paragraph::new();
+        let one_empty_run = Paragraph::from_runs([run("")]);
+        assert_ne!(no_runs, one_empty_run);
+    }
+
+    #[test]
+    fn paragraph_identity_is_bound_to_import_and_index() {
+        assert_ne!(
+            ParagraphId::from_import(1, 0),
+            ParagraphId::from_import(2, 0)
+        );
+        assert_ne!(
+            ParagraphId::from_import(1, 0),
+            ParagraphId::from_import(1, 1)
+        );
+        assert_eq!(
+            ParagraphId::from_import(3, 5),
+            ParagraphId::from_import(3, 5)
+        );
     }
 }

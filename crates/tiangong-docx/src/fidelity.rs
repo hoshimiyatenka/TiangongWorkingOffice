@@ -22,9 +22,9 @@ use similar::{DiffTag, TextDiff};
 use std::fmt;
 use std::ops::Range;
 
-use crate::document::next_import_id;
+use crate::document::{ParagraphId, next_import_id};
 use crate::docx::{DocxError, STRICT_WORD_NAMESPACE, TRANSITIONAL_WORD_NAMESPACE};
-use crate::{Document, Paragraph, ParagraphId, TextRun};
+use crate::{Document, Paragraph, TextRun};
 
 const PART: &str = "word/document.xml";
 

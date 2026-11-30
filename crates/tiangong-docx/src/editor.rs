@@ -34,7 +34,8 @@ use std::fmt;
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{Document, Paragraph, ParagraphId, TextRun};
+use crate::document::ParagraphId;
+use crate::{Document, Paragraph, TextRun};
 
 /// Default maximum logical UTF-8 payload bytes retained for undo and redo.
 pub const DEFAULT_HISTORY_BUDGET_BYTES: usize = 8 * 1024 * 1024;
