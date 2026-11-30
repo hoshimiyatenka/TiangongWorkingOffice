@@ -4,7 +4,8 @@
 // This file is part of Tiangong Office. See LICENSE and
 // LICENSE-ATTRIBUTION.md for the applicable license and attribution terms.
 
-//! UI-independent, read-only XLSX (SpreadsheetML/OPC) import for Tiangong Office.
+//! UI-independent XLSX (SpreadsheetML/OPC) import and fidelity editing for
+//! Tiangong Office.
 //!
 //! [`import_xlsx`] and [`import_xlsx_file`] return an [`ImportedXlsx`] that
 //! holds an in-memory snapshot of the original package plus a structured
@@ -25,13 +26,59 @@
 //! `xl/workbook.xml` still imports. `[Content_Types].xml` must declare a
 //! spreadsheet main content type.
 //!
+//! # Editing
+//!
+//! [`EditableWorkbook`] wraps an import and turns it into an editor:
+//!
+//! ```text
+//! let mut book = EditableWorkbook::open(reader)?;      // reader: Read + Seek
+//! {
+//!     let mut sheet = book.sheet_mut("Data")?;
+//!     sheet.set_cell_a1("B2", CellInput::Number(42.0))?;
+//!     sheet.fill(CellRange::parse("C2:E4")?, CellInput::Text("batch".into()))?;
+//!     sheet.insert_rows(0, 1)?;
+//!     sheet.copy_style(CellAddress::parse("A1")?, CellRange::parse("B2:B9")?)?;
+//! }
+//! book.write_fidelity_copy_file("copy.xlsx")?;         // atomic replacement
+//! ```
+//!
+//! Doc examples in this workspace are written as `text` blocks because the
+//! maintainer's Windows toolchain cannot link a doctest binary without a local
+//! MinGW shim; the same flows are compiled and run by `tests/xlsx_edit.rs`.
+//!
+//! The editor mutates the same sparse model the importer produces, so a caller
+//! can read back what it wrote before saving. [`EditableWorkbook::write_fidelity_copy`]
+//! and [`EditableWorkbook::write_fidelity_copy_file`] copy the original package
+//! entry by entry and rewrite only the worksheet part an edit touched, plus —
+//! for worksheet additions, deletions and renames — the workbook part, its
+//! relationships part and the content types. Every other part, and every byte of
+//! a rewritten part that no edit touched, stays identical. `write_fidelity_copy_file`
+//! is atomic: it writes into a temporary file next to the destination, verifies
+//! the result as a package and only then replaces the destination, so a failure
+//! leaves the previous bytes untouched.
+//!
+//! Editing rules worth knowing before using the API:
+//!
+//! - an edited cell keeps its `s` style index; an edited string becomes an
+//!   inline string so the shared-string table is never rewritten;
+//! - setting a formula drops the cached value, and formula text is never
+//!   translated when rows or columns move;
+//! - `CellInput::Blank` clears the value and keeps a formula; a cell left with
+//!   no value, formula or style is removed from both the model and the part;
+//! - writing into a merged region's covered cell is rejected with
+//!   [`XlsxError::MergedCell`]; the anchor cell is writable;
+//! - style editing is limited to copying an existing `cellXfs` index
+//!   ([`EditableWorksheet::copy_style`]); the styles part is never rewritten.
+//!
+//! The full rule set, the save algorithm and the known limitations are
+//! documented in `docs/workflows/J-xlsx-edit.md`.
+//!
 //! # Scope
 //!
-//! This is the read-only tranche of the spreadsheet workflow. Nothing is
-//! written and no visual style is rendered. Dates are not detected: a date
-//! serial stays [`CellValue::Number`] even when its number format is a date
-//! format. Drawings, charts and images are recorded as
-//! [`PreservedPart`]s and never parsed.
+//! Dates are not detected: a date serial stays [`CellValue::Number`] even when
+//! its number format is a date format. No visual style is rendered and the
+//! styles part is read-only. Drawings, charts and images are recorded as
+//! [`PreservedPart`]s, never parsed and copied verbatim by every save.
 //!
 //! # Limits, hostile packages and failures
 //!
@@ -55,10 +102,15 @@
 #![forbid(unsafe_code)]
 
 mod address;
+mod edit;
 mod error;
 mod import;
+mod index;
 mod model;
 mod package;
+mod patch;
+mod raw_xml;
+mod save;
 mod shared_strings;
 mod styles;
 mod workbook;
@@ -66,6 +118,9 @@ mod worksheet;
 mod xml;
 
 pub use address::{CellAddress, CellRange, MAX_COLUMN_INDEX, MAX_ROW_INDEX};
+pub use edit::{
+    CellInput, EditableWorkbook, EditableWorksheet, MAX_SHEET_NAME_CHARACTERS, validate_sheet_name,
+};
 pub use error::{XlsxError, XlsxWarning};
 pub use import::{ImportedXlsx, import_xlsx, import_xlsx_file};
 pub use model::{

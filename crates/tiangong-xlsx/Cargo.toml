@@ -15,8 +15,12 @@ quick-xml = "0.37.2"
 zip = { version = "2.2.2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
-# MIT OR Apache-2.0; temporary directories for the file import test.
+# MIT OR Apache-2.0; temporary directories for the file import and save tests.
 tempfile = "3.20.0"
+# MIT OR Apache-2.0; the same version the DOCX and PPTX tests use.
+sha2 = "0.10.9"
+# MIT; parses the saved parts as a structure, not as text.
+roxmltree = "0.21.2"
 
 [lints.rust]
 unsafe_code = "forbid"

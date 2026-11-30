@@ -35,7 +35,7 @@ const OFFICE_DOCUMENT_RELATIONSHIP_TYPES: [&str; 2] = [
 ///
 /// Templates are accepted like ordinary workbooks; macro-enabled packages are
 /// accepted read-only. Anything else is [`XlsxError::UnsupportedContentType`].
-const SPREADSHEET_MAIN_CONTENT_TYPES: [&str; 4] = [
+pub(crate) const SPREADSHEET_MAIN_CONTENT_TYPES: [&str; 4] = [
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
     "application/vnd.ms-excel.sheet.macroEnabled.main+xml",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml",
@@ -88,6 +88,15 @@ impl ImportedXlsx {
     #[must_use]
     pub fn workbook(&self) -> &Workbook {
         &self.workbook
+    }
+
+    /// Borrows the imported workbook for editing.
+    ///
+    /// Only [`EditableWorkbook`](crate::EditableWorkbook) uses this: a caller
+    /// that mutates the model outside the editor would bypass the dirty-sheet
+    /// tracking that decides which parts a fidelity save rewrites.
+    pub(crate) fn workbook_mut(&mut self) -> &mut Workbook {
+        &mut self.workbook
     }
 
     /// Consumes the import and returns its workbook.

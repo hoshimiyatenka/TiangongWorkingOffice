@@ -56,6 +56,15 @@ impl CellAddress {
         self.column
     }
 
+    /// Returns the `A1` address of the first cell of the grid.
+    ///
+    /// The value is always valid, so a writer that needs a placeholder
+    /// `<dimension>` for an empty sheet can build one without an `unwrap`.
+    #[must_use]
+    pub(crate) const fn origin() -> Self {
+        Self { row: 0, column: 0 }
+    }
+
     /// Parses an A1 reference such as `B7`, `$B$7` or `xfd1048576`.
     ///
     /// Leading `$` markers are accepted. References with more than three

@@ -485,6 +485,7 @@ impl Parser {
                     warnings.push(XlsxWarning::new(format!(
                         "{part}: a cell with an unusable reference {reference:?} was skipped: {error}"
                     )));
+                    self.worksheet.mark_unreadable_reference();
                     return Ok(());
                 }
             },
@@ -498,6 +499,7 @@ impl Parser {
                 "{part}: a cell in row {} was skipped because the inferred column is outside the worksheet grid",
                 row + 1
             )));
+            self.worksheet.mark_unreadable_reference();
             return Ok(());
         }
         let Some(address) = CellAddress::new(row, column) else {
