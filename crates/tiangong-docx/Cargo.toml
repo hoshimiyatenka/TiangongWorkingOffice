@@ -25,5 +25,14 @@ sha2 = "0.10.9"
 # crate's own quick-xml based parser.
 roxmltree = "0.21.2"
 
+# The editor benchmark is a self-contained harness with no dependencies of its
+# own: it times public `Editor` calls and reads peak working set through
+# PowerShell, so no statistics crate (for example criterion, MIT/Apache-2.0) is
+# added to the dependency graph.
+[[bench]]
+name = "editor_perf"
+harness = false
+test = false
+
 [lints.rust]
 unsafe_code = "forbid"
