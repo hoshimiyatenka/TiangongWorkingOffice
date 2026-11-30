@@ -2,6 +2,7 @@
 members = [
     "crates/tiangong-docx",
     "crates/tiangong-pptx",
+    "crates/tiangong-session",
     "crates/tiangong-xlsx",
 ]
 resolver = "3"
