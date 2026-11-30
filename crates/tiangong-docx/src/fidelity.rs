@@ -28,20 +28,22 @@ use crate::{Document, Paragraph, TextRun};
 
 const PART: &str = "word/document.xml";
 
-/// A preserved but non-editable region reported during import.
+/// A preserved but non-editable region, or another import limitation, reported
+/// to the caller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FidelityWarning {
     message: String,
 }
 
 impl FidelityWarning {
-    /// Returns a human-readable description of the preserved region.
+    /// Returns a human-readable description of the preserved region or
+    /// limitation.
     #[must_use]
     pub fn message(&self) -> &str {
         &self.message
     }
 
-    fn new(message: impl Into<String>) -> Self {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
         }

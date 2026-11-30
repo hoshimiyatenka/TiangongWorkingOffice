@@ -14,6 +14,7 @@
 
 use std::fs;
 use std::io::{Cursor, Read, Write};
+use std::path::Path;
 
 use sha2::{Digest, Sha256};
 use tiangong_docx::{
@@ -276,6 +277,17 @@ fn entry<'a>(entries: &'a [(String, Vec<u8>)], name: &str) -> &'a [u8] {
         .find(|(entry_name, _)| entry_name == name)
         .unwrap_or_else(|| panic!("part {name} is missing"))
         .1
+}
+
+/// Returns the sorted entry names of a directory, so leftover temporary or
+/// backup files are visible in assertions.
+fn directory_entries(directory: &Path) -> Vec<String> {
+    let mut names = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    names.sort();
+    names
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -585,15 +597,6 @@ fn import_snapshots_package_bytes_before_the_file_changes_on_disk() {
 
     *imported.document_mut().paragraphs_mut()[1].runs_mut()[0].text_mut() = EDITED_TEXT.to_owned();
 
-    // The snapshot is independent of the path on disk, but the path is still
-    // protected: a fidelity copy can never replace the import's source file.
-    let error = imported.write_fidelity_copy_file(&source_path).unwrap_err();
-    assert!(
-        matches!(error, DocxError::TargetExists(ref path) if path == &source_path),
-        "{error:?}"
-    );
-    assert_eq!(fs::read(&source_path).unwrap(), replacement);
-
     imported.write_fidelity_copy_file(&output_path).unwrap();
 
     let original_entries = read_entries(&original_package);
@@ -613,7 +616,7 @@ fn import_snapshots_package_bytes_before_the_file_changes_on_disk() {
     assert_eq!(
         fs::read(&source_path).unwrap(),
         replacement,
-        "writing the copy must never modify the source file"
+        "writing a copy to another path must not modify the source file"
     );
 
     let reopened = import_docx(Cursor::new(fs::read(&output_path).unwrap())).unwrap();
@@ -758,4 +761,182 @@ fn failed_fidelity_writes_create_no_target_file() {
 
     // Neither a target nor a leftover temporary file remains.
     assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn fidelity_save_replaces_an_existing_destination_and_leaves_no_temporary() {
+    let directory = tempfile::tempdir().unwrap();
+    let source_path = directory.path().join("source.docx");
+    let output_path = directory.path().join("output.docx");
+    let source_package = build_package(DEFAULT_MAIN_PART, &document_xml(RICH_BODY));
+    fs::write(&source_path, &source_package).unwrap();
+    // The destination already holds a different package.
+    let stale_package = build_package(
+        DEFAULT_MAIN_PART,
+        &document_xml(r#"<w:p><w:r><w:t>STALE PACKAGE</w:t></w:r></w:p>"#),
+    );
+    fs::write(&output_path, &stale_package).unwrap();
+
+    let mut imported = import_docx_file(&source_path).unwrap();
+    *imported.document_mut().paragraphs_mut()[1].runs_mut()[0].text_mut() = EDITED_TEXT.to_owned();
+    imported.write_fidelity_copy_file(&output_path).unwrap();
+
+    assert_eq!(
+        fs::read(&source_path).unwrap(),
+        source_package,
+        "the import's source file must never be rewritten by a save to another path"
+    );
+    let saved = fs::read(&output_path).unwrap();
+    assert_ne!(saved, stale_package, "the stale destination survived");
+    let source_entries = read_entries(&source_package);
+    let saved_entries = read_entries(&saved);
+    assert_only_main_part_changed(&source_entries, &saved_entries, DEFAULT_MAIN_PART);
+    assert!(
+        !main_text(&saved_entries, DEFAULT_MAIN_PART).contains("STALE PACKAGE"),
+        "the save merged or kept the previous destination"
+    );
+    assert!(
+        !saved_entries
+            .iter()
+            .any(|(name, _)| name.starts_with(".tiangong-")),
+        "a temporary file became a package part"
+    );
+    assert_eq!(
+        directory_entries(directory.path()),
+        ["output.docx", "source.docx"],
+        "the replacement left a temporary or backup file behind"
+    );
+
+    let reopened = import_docx_file(&output_path).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["Package fidelity heading", EDITED_TEXT, ""]
+    );
+}
+
+#[test]
+fn fidelity_save_onto_the_import_path_reimports_with_the_edit() {
+    let directory = tempfile::tempdir().unwrap();
+    let document_path = directory.path().join("document.docx");
+    let source_package = build_package(DEFAULT_MAIN_PART, &document_xml(RICH_BODY));
+    fs::write(&document_path, &source_package).unwrap();
+
+    let mut imported = import_docx_file(&document_path).unwrap();
+    assert_eq!(imported.source_path(), Some(document_path.as_path()));
+    *imported.document_mut().paragraphs_mut()[1].runs_mut()[0].text_mut() = EDITED_TEXT.to_owned();
+
+    // Same source and destination: the copy is rendered from the in-memory
+    // snapshot, so replacing the file cannot corrupt the save.
+    imported.write_fidelity_copy_file(&document_path).unwrap();
+
+    let saved = fs::read(&document_path).unwrap();
+    assert_ne!(saved, source_package, "the destination was not replaced");
+    assert_only_main_part_changed(
+        &read_entries(&source_package),
+        &read_entries(&saved),
+        DEFAULT_MAIN_PART,
+    );
+    assert_eq!(
+        directory_entries(directory.path()),
+        ["document.docx"],
+        "the same-path save left a temporary or backup file behind"
+    );
+
+    let reopened = import_docx_file(&document_path).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["Package fidelity heading", EDITED_TEXT, ""]
+    );
+}
+
+#[test]
+fn failed_fidelity_save_keeps_an_existing_destination_byte_identical() {
+    let directory = tempfile::tempdir().unwrap();
+    let destination = directory.path().join("existing.docx");
+    let previous = build_package(
+        DEFAULT_MAIN_PART,
+        &document_xml(r#"<w:p><w:r><w:t>PREVIOUS PACKAGE</w:t></w:r></w:p>"#),
+    );
+    fs::write(&destination, &previous).unwrap();
+    let package = build_package(DEFAULT_MAIN_PART, &document_xml(RICH_BODY));
+
+    // A structural edit is rejected while the payload is rendered, before the
+    // temporary file is opened.
+    let mut imported = import_docx(Cursor::new(package.clone())).unwrap();
+    imported.document_mut().push_empty_paragraph();
+    let error = imported.write_fidelity_copy_file(&destination).unwrap_err();
+    assert!(
+        matches!(error, DocxError::UnsupportedFidelityEdit(_)),
+        "{error:?}"
+    );
+    assert_eq!(fs::read(&destination).unwrap(), previous);
+    assert_eq!(directory_entries(directory.path()), ["existing.docx"]);
+
+    // XML-unrepresentable text fails inside the writer, after the temporary
+    // file exists. It must be removed and the destination kept.
+    let mut imported = import_docx(Cursor::new(package)).unwrap();
+    *imported.document_mut().paragraphs_mut()[1].runs_mut()[0].text_mut() =
+        "line\rbreak".to_owned();
+    let error = imported.write_fidelity_copy_file(&destination).unwrap_err();
+    assert!(matches!(error, DocxError::InvalidText { .. }), "{error:?}");
+    assert_eq!(fs::read(&destination).unwrap(), previous);
+    assert_eq!(directory_entries(directory.path()), ["existing.docx"]);
+}
+
+#[test]
+fn fidelity_save_into_a_missing_directory_creates_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let missing = directory.path().join("missing");
+    let destination = missing.join("copy.docx");
+    let imported = import_docx(Cursor::new(build_package(
+        DEFAULT_MAIN_PART,
+        &document_xml(RICH_BODY),
+    )))
+    .unwrap();
+
+    let error = imported.write_fidelity_copy_file(&destination).unwrap_err();
+    assert!(
+        matches!(error, DocxError::MissingParentDirectory(ref path) if path == &missing),
+        "{error:?}"
+    );
+    assert!(!missing.exists());
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn digital_signature_parts_are_reported_and_copied_verbatim() {
+    let mut parts = package_parts(DEFAULT_MAIN_PART, &document_xml(RICH_BODY));
+    parts.push((
+        "_xmlsignatures/origin.sigs".to_owned(),
+        b"<SignatureOrigin/>".to_vec(),
+    ));
+    parts.push((
+        "_xmlsignatures/sig1.xml".to_owned(),
+        b"<Signature/>".to_vec(),
+    ));
+    let package = zip_parts(&parts, producer_method);
+
+    let imported = import_docx(Cursor::new(package)).unwrap();
+    let warnings = imported
+        .warnings()
+        .iter()
+        .map(tiangong_docx::FidelityWarning::message)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(warnings.contains("digital signature"), "{warnings}");
+    assert!(warnings.contains("_xmlsignatures/"), "{warnings}");
+
+    // Signature parts are preserved byte-for-byte but not repaired: the
+    // signature is invalid after any rewrite, which is the documented scope.
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_entries = read_entries(&output.into_inner());
+    assert_eq!(
+        entry(&output_entries, "_xmlsignatures/origin.sigs"),
+        b"<SignatureOrigin/>"
+    );
+    assert_eq!(
+        entry(&output_entries, "_xmlsignatures/sig1.xml"),
+        b"<Signature/>"
+    );
 }

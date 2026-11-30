@@ -14,19 +14,27 @@
 //! undo/redo.
 //!
 //! Use [`import_docx`] or [`import_docx_file`] to obtain an editable
-//! [`ImportedDocx`]. Two exports are available:
+//! [`ImportedDocx`]. Two write strategies are available, with separate payloads
+//! and one shared file strategy:
 //!
 //! - [`write_new_docx`] / [`write_new_docx_file`] create a new minimal
-//!   plain-text package from the model.
+//!   plain-text package from the model. The new package declares its own
+//!   `[Content_Types].xml` and `_rels/.rels`.
 //! - [`ImportedDocx::write_fidelity_copy`] /
 //!   [`ImportedDocx::write_fidelity_copy_file`] copy the original package and
-//!   rewrite only changed text nodes, keeping styles, images, tables and other
-//!   parts intact.
+//!   rewrite only changed text nodes, keeping styles, images, tables, content
+//!   types and relationship parts intact.
+//!
+//! The file writers write a temporary file in the destination directory, verify
+//! that it is a structurally valid DOCX package, and only then move it over the
+//! destination. A failed save therefore leaves an existing destination
+//! untouched, and a fidelity copy may safely replace the path it was imported
+//! from, because the package is held in memory.
 //!
 //! Regions that cannot be written back reliably (fields, tracked revisions,
 //! drawings, equations, hyperlinks) are preserved verbatim but reported through
-//! [`ImportedDocx::warnings`]. There is deliberately no operation that writes
-//! the source document in place.
+//! [`ImportedDocx::warnings`], together with XML digital signatures, which any
+//! rewrite invalidates.
 
 #![forbid(unsafe_code)]
 
