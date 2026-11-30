@@ -1,0 +1,103 @@
+name: CI
+
+# Workflow Q, 持续集成. See docs/workflows/Q-ci.md for what each step covers and
+# for the list of things this workflow deliberately does not check.
+#
+# The three crates are pure Rust and platform independent, so the same checks run
+# on Windows (primary target) and on Linux. CI always uses the stock toolchain of
+# the runner (MSVC on windows-latest); the local MinGW link shim used on the
+# project's development machine is intentionally NOT part of CI.
+
+on:
+  push:
+  pull_request:
+
+# Least privilege: CI only reads the repository.
+permissions:
+  contents: read
+
+# One in-flight run per ref; a new push cancels the previous run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      # Report both platforms even if one fails.
+      fail-fast: false
+      matrix:
+        os:
+          - windows-latest
+          - ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust (rustfmt + clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Show toolchain
+        run: |
+          rustc --version --verbose
+          cargo --version
+
+      # Caches ~/.cargo/registry/git plus target/; the key is derived from
+      # Cargo.lock and the toolchain, so stale artifacts are not reused.
+      - name: Cache cargo and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+
+      - name: cargo clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # Runs unit, integration and doc tests. This step also covers the XML
+      # parsing checks (roxmltree/quick-xml well-formedness assertions) and the
+      # DOCX/XLSX/PPTX sample checks (tests/office_samples.rs and the synthetic
+      # package fixtures) — they are regular test targets, not separate tools.
+      - name: cargo test (workspace, incl. XML and Office sample tests)
+        run: cargo test --workspace --locked
+
+      - name: cargo doc (deny warnings)
+        run: cargo doc --workspace --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+      - name: cargo build --release
+        run: cargo build --workspace --release --locked
+
+      # Compiles the benches only (tiangong-docx/benches/editor_perf.rs uses
+      # harness = false, so it must still link); no benchmark numbers are
+      # produced in CI, and a bench run on a shared runner would not be
+      # comparable anyway.
+      - name: cargo bench --no-run
+        run: cargo bench --workspace --no-run --locked
+
+  licenses:
+    name: dependency licenses
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # cargo-deny reads deny.toml. Only the `licenses` and `bans` checks run
+      # here: the `advisories` check needs the RustSec database from GitHub at
+      # run time, which is a network dependency this job deliberately avoids.
+      # Run `cargo deny check advisories` locally instead (see the doc).
+      - name: cargo deny (licenses, bans)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses bans
+          arguments: --all-features
+          manifest-path: ./Cargo.toml
