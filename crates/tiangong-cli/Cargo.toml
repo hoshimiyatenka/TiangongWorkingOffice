@@ -1,0 +1,36 @@
+[package]
+name = "tiangong-cli"
+description = "Command-line and headless verification front end for Tiangong Office"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+name = "tiangong_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tiangong"
+path = "src/main.rs"
+
+[dependencies]
+# Workspace crates only. This crate adds no third-party dependency of its own:
+# argument parsing, the FNV-1a digest and the ZIP/DEFLATE part reader are
+# hand-written standard-library code.
+tiangong-docx = { path = "../tiangong-docx" }
+tiangong-pptx = { path = "../tiangong-pptx" }
+tiangong-session = { path = "../tiangong-session" }
+tiangong-xlsx = { path = "../tiangong-xlsx" }
+
+[dev-dependencies]
+# MIT OR Apache-2.0; temporary directories for the file-level command tests.
+tempfile = "3.20.0"
+# MIT; the tests build their own minimal XLSX and PPTX packages, because the
+# package builders of the format crates are private to their test binaries.
+zip = { version = "2.2.2", default-features = false, features = ["deflate"] }
+
+[lints.rust]
+unsafe_code = "forbid"
