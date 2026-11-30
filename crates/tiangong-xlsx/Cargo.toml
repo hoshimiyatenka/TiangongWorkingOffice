@@ -1,0 +1,22 @@
+[package]
+name = "tiangong-xlsx"
+description = "UI-independent read-only XLSX (SpreadsheetML) import for Tiangong Office"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+# MIT/Apache-2.0; the same version tiangong-docx uses for its XML parts.
+quick-xml = "0.37.2"
+# MIT; deflate support is enough to read ordinary XLSX ZIP entries.
+zip = { version = "2.2.2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+# MIT OR Apache-2.0; temporary directories for the file import test.
+tempfile = "3.20.0"
+
+[lints.rust]
+unsafe_code = "forbid"
