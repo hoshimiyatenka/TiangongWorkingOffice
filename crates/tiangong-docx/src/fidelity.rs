@@ -47,6 +47,24 @@
 //! its own byte mapping: a template range refers to the XML of the part it came
 //! from, and the save rewrites the text nodes of every part independently.
 //!
+//! Since workflow G tranche 5 it handles the footnotes and endnotes parts
+//! (`word/footnotes.xml`, `word/endnotes.xml`, ...) as well. A `w:footnotes` /
+//! `w:endnotes` root is a block container whose children are `w:footnote` /
+//! `w:endnote` elements; every such note is itself a transparent block container
+//! exactly like a table frame, so each `w:p` inside it becomes an ordinary
+//! paragraph with its own template. The separator, continuation-separator and
+//! continuation-notice notes (`w:type="separator"`, `"continuationSeparator"`,
+//! `"continuationNotice"`, and the reserved ids -1 and 0) are not note text:
+//! they stay byte-preserved in the gap between templates and never enter the
+//! model. The reference mark inside a note (`w:footnoteRef`/`w:endnoteRef`) is a
+//! coexisting inline marker, so the text next to it stays editable.
+//!
+//! A `w:footnoteReference`/`w:endnoteReference` inside a body paragraph is
+//! normally a reason to exclude the paragraph. Once the matching notes part is
+//! imported for editing (see [`NoteCoexistence`]) the reference behaves like a
+//! bookmark marker instead: it is preserved byte-for-byte, contributes no text
+//! and keeps its paragraph editable.
+//!
 //! The same scan records which optional structures are present so
 //! [`crate::ImportedDocx::capabilities`] can report them as structured
 //! [`Capability`] values. It also records the `w:sectPr` header and footer
@@ -169,6 +187,14 @@ impl FaithfulSource {
                     PartRole::Footer(kind) => ParagraphLocation::Footer {
                         part: part.name.clone(),
                         kind,
+                    },
+                    PartRole::Footnote => ParagraphLocation::Footnote {
+                        part: part.name.clone(),
+                        id: template.note.clone().unwrap_or_default(),
+                    },
+                    PartRole::Endnote => ParagraphLocation::Endnote {
+                        part: part.name.clone(),
+                        id: template.note.clone().unwrap_or_default(),
                     },
                 }
             })
@@ -316,6 +342,10 @@ pub(crate) struct ParagraphTemplate {
     /// Index into [`FaithfulSource::parts`]; the byte offsets below refer to the
     /// XML of that part.
     part: usize,
+    /// The `w:id` of the note this paragraph belongs to, for paragraphs of a
+    /// `w:footnote`/`w:endnote` container. `None` for body, header, footer and
+    /// table paragraphs.
+    note: Option<String>,
     start: usize,
     end: usize,
     self_closing: bool,
@@ -342,6 +372,171 @@ pub(crate) struct HeaderFooterReference {
     pub(crate) kind: HeaderFooterKind,
 }
 
+/// Which kind of note a notes part or a note paragraph belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum NoteKind {
+    /// A `w:footnotes` part with `w:footnote` notes.
+    Footnote,
+    /// A `w:endnotes` part with `w:endnote` notes.
+    Endnote,
+}
+
+impl NoteKind {
+    /// The singular name used in warnings and capability messages.
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Footnote => "footnote",
+            Self::Endnote => "endnote",
+        }
+    }
+
+    /// The plural name used to describe the part and its relationship type.
+    pub(crate) const fn plural(self) -> &'static str {
+        match self {
+            Self::Footnote => "footnotes",
+            Self::Endnote => "endnotes",
+        }
+    }
+
+    /// The root element of the notes part.
+    pub(crate) const fn root(self) -> &'static str {
+        match self {
+            Self::Footnote => "footnotes",
+            Self::Endnote => "endnotes",
+        }
+    }
+
+    /// The element that wraps one note inside the notes part.
+    pub(crate) const fn element(self) -> &'static str {
+        match self {
+            Self::Footnote => "footnote",
+            Self::Endnote => "endnote",
+        }
+    }
+}
+
+/// The note ids the main document references, split by kind.
+///
+/// The ids are only used to decide whether a notes part is imported at all. An
+/// id that is missing or not numeric is kept as [`UNREADABLE_NOTE_ID`], so a
+/// malformed reference still makes its kind "referenced" without breaking the
+/// scan.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct NoteReferences {
+    footnotes: BTreeSet<i64>,
+    endnotes: BTreeSet<i64>,
+}
+
+/// Placeholder id for a note reference without a numeric `w:id`.
+const UNREADABLE_NOTE_ID: i64 = i64::MIN;
+
+impl NoteReferences {
+    /// Returns `true` when the main document references at least one note of
+    /// this kind.
+    pub(crate) fn referenced(&self, kind: NoteKind) -> bool {
+        !self.ids(kind).is_empty()
+    }
+
+    /// Returns `true` when the main document references no note at all.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.footnotes.is_empty() && self.endnotes.is_empty()
+    }
+
+    fn ids(&self, kind: NoteKind) -> &BTreeSet<i64> {
+        match kind {
+            NoteKind::Footnote => &self.footnotes,
+            NoteKind::Endnote => &self.endnotes,
+        }
+    }
+}
+
+/// Which note references may coexist with editable body text in this import.
+///
+/// A reference is only tolerated inside an editable paragraph when the matching
+/// notes part was resolved *and* could be parsed: the reference itself is always
+/// byte-preserved, but its text is only meaningful if the note text is imported.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct NoteCoexistence {
+    footnotes: bool,
+    endnotes: bool,
+}
+
+impl NoteCoexistence {
+    /// Builds the decision from the notes parts that will actually be imported.
+    pub(crate) const fn new(footnotes: bool, endnotes: bool) -> Self {
+        Self {
+            footnotes,
+            endnotes,
+        }
+    }
+
+    /// Returns `true` when references of this kind may stay in the model.
+    fn allows(self, kind: NoteKind) -> bool {
+        match kind {
+            NoteKind::Footnote => self.footnotes,
+            NoteKind::Endnote => self.endnotes,
+        }
+    }
+}
+
+/// Scans a main document for `w:footnoteReference`/`w:endnoteReference` ids.
+///
+/// This is a cheap pre-pass: the authoritative edit decision is still made by
+/// the parser below. Only element local names and the `id` attribute are looked
+/// at, so any element spelling (`w:` prefix, default namespace, another prefix)
+/// is found, and a malformed document simply stops the scan early and reports
+/// what it saw so far.
+pub(crate) fn scan_note_references(xml: &[u8]) -> NoteReferences {
+    let mut references = NoteReferences::default();
+    let mut reader = Reader::from_reader(xml);
+    loop {
+        let element = match reader.read_event() {
+            Ok(Event::Start(element) | Event::Empty(element)) => element,
+            Ok(Event::Eof) | Err(_) => break,
+            Ok(_) => continue,
+        };
+        let name = element.name();
+        let Ok(name) = std::str::from_utf8(name.as_ref()) else {
+            continue;
+        };
+        let ids = match local_name(name) {
+            "footnoteReference" => &mut references.footnotes,
+            "endnoteReference" => &mut references.endnotes,
+            _ => continue,
+        };
+        ids.insert(note_reference_id(&element));
+    }
+    references
+}
+
+/// Returns the local part of a possibly prefixed XML name.
+fn local_name(qualified_name: &str) -> &str {
+    qualified_name
+        .split_once(':')
+        .map_or(qualified_name, |(_, local)| local)
+}
+
+/// Reads the numeric `w:id` of a note reference, falling back to the empty local
+/// name `id` of a namespace-less producer.
+fn note_reference_id(element: &BytesStart<'_>) -> i64 {
+    for attribute in element.attributes().with_checks(false) {
+        let Ok(attribute) = attribute else {
+            continue;
+        };
+        let Ok(key) = std::str::from_utf8(attribute.key.as_ref()) else {
+            continue;
+        };
+        if local_name(key) != "id" {
+            continue;
+        }
+        let Ok(value) = attribute.unescape_value() else {
+            continue;
+        };
+        return value.trim().parse::<i64>().unwrap_or(UNREADABLE_NOTE_ID);
+    }
+    UNREADABLE_NOTE_ID
+}
+
 pub(crate) struct FaithfulParse {
     pub(crate) document: Document,
     pub(crate) paragraphs: Vec<ParagraphTemplate>,
@@ -350,8 +545,12 @@ pub(crate) struct FaithfulParse {
     pub(crate) references: Vec<HeaderFooterReference>,
 }
 
-pub(crate) fn parse_faithful_document(xml: &[u8], import: u64) -> Result<FaithfulParse, DocxError> {
-    parse_faithful_part(xml, import, 0, 0, PartRole::Main)
+pub(crate) fn parse_faithful_document(
+    xml: &[u8],
+    import: u64,
+    coexistence: NoteCoexistence,
+) -> Result<FaithfulParse, DocxError> {
+    parse_faithful_part(xml, import, 0, 0, PartRole::Main, coexistence)
 }
 
 /// Parses one additional part whose root may be `w:hdr`, `w:ftr` or
@@ -367,7 +566,41 @@ pub(crate) fn parse_faithful_header_footer(
     part: usize,
     role: PartRole,
 ) -> Result<FaithfulParse, DocxError> {
-    parse_faithful_part(xml, import, first_index, part, role)
+    parse_faithful_part(
+        xml,
+        import,
+        first_index,
+        part,
+        role,
+        NoteCoexistence::default(),
+    )
+}
+
+/// Parses one footnotes or endnotes part.
+///
+/// The root must be `w:footnotes` for [`NoteKind::Footnote`] and `w:endnotes`
+/// for [`NoteKind::Endnote`]. Note references cannot occur inside a note, so no
+/// note coexistence is granted here; a reference inside a note keeps that
+/// paragraph out of the model.
+pub(crate) fn parse_faithful_notes(
+    xml: &[u8],
+    import: u64,
+    first_index: usize,
+    part: usize,
+    kind: NoteKind,
+) -> Result<FaithfulParse, DocxError> {
+    let role = match kind {
+        NoteKind::Footnote => PartRole::Footnote,
+        NoteKind::Endnote => PartRole::Endnote,
+    };
+    parse_faithful_part(
+        xml,
+        import,
+        first_index,
+        part,
+        role,
+        NoteCoexistence::default(),
+    )
 }
 
 fn parse_faithful_part(
@@ -376,13 +609,14 @@ fn parse_faithful_part(
     first_index: usize,
     part: usize,
     role: PartRole,
+    coexistence: NoteCoexistence,
 ) -> Result<FaithfulParse, DocxError> {
     if xml.starts_with(&[0xFF, 0xFE]) || xml.starts_with(&[0xFE, 0xFF]) {
         return Err(invalid_package(
             "UTF-16 main document XML is not supported by fidelity save-as",
         ));
     }
-    Parser::new(xml, import, first_index, part, role).parse()
+    Parser::new(xml, import, first_index, part, role, coexistence).parse()
 }
 
 fn paragraph_text(paragraph: &Paragraph) -> String {
@@ -720,6 +954,9 @@ enum Node {
     /// A table row or cell (`w:tr`, `w:tc`). It only carries markup; children
     /// are dispatched like table children of the frame it names.
     TableGroup(usize),
+    /// A note container (`w:footnote`, `w:endnote`). It owns one [`NoteFrame`]
+    /// so a note that cannot be traversed safely can be preserved whole.
+    Note(usize),
     Opaque(Option<usize>),
 }
 
@@ -736,6 +973,7 @@ enum Parent {
     Transparent(usize),
     Table(usize),
     TableGroup(usize),
+    Note(usize),
     Opaque(Option<usize>),
 }
 
@@ -752,6 +990,7 @@ fn parent_of(node: Option<Node>) -> Parent {
         Some(Node::Transparent(capture)) => Parent::Transparent(capture),
         Some(Node::Table(frame)) => Parent::Table(frame),
         Some(Node::TableGroup(frame)) => Parent::TableGroup(frame),
+        Some(Node::Note(frame)) => Parent::Note(frame),
         Some(Node::Opaque(capture)) => Parent::Opaque(capture),
     }
 }
@@ -765,9 +1004,12 @@ fn current_capture(nodes: &[Node]) -> Option<usize> {
         | Node::Text(capture)
         | Node::Transparent(capture) => Some(*capture),
         Node::Opaque(Some(capture)) => Some(*capture),
-        Node::Opaque(None) | Node::Document | Node::Body | Node::Table(_) | Node::TableGroup(_) => {
-            None
-        }
+        Node::Opaque(None)
+        | Node::Document
+        | Node::Body
+        | Node::Table(_)
+        | Node::TableGroup(_)
+        | Node::Note(_) => None,
     }
 }
 
@@ -777,6 +1019,18 @@ fn current_capture(nodes: &[Node]) -> Option<usize> {
 /// table started, so table-level markup that cannot be traversed safely can
 /// remove the cell paragraphs again and keep the whole table verbatim.
 struct TableFrame {
+    paragraph_mark: usize,
+    template_mark: usize,
+    poisoned: bool,
+}
+
+/// One `w:footnote` or `w:endnote` being traversed.
+///
+/// It mirrors [`TableFrame`]: the marks allow a note whose markup cannot be
+/// traversed safely to be preserved whole, and `id` labels its warning and the
+/// [`crate::ParagraphLocation`] of each paragraph inside it.
+struct NoteFrame {
+    id: String,
     paragraph_mark: usize,
     template_mark: usize,
     poisoned: bool,
@@ -825,6 +1079,7 @@ struct Parser<'a> {
     scopes: Vec<Vec<(String, String)>>,
     captures: Vec<Option<ParagraphCapture>>,
     tables: Vec<TableFrame>,
+    notes: Vec<NoteFrame>,
     draft: Option<TextDraft>,
     templates: Vec<ParagraphTemplate>,
     warnings: Vec<FidelityWarning>,
@@ -837,15 +1092,41 @@ struct Parser<'a> {
     /// Number of model paragraphs that already exist before this part, so
     /// paragraph identities stay global.
     first_index: usize,
-    /// `true` for a header/footer part, which may use a `w:hdr`/`w:ftr` root.
-    header_footer_part: bool,
-    /// Root element label used in warnings: `body`, `header` or `footer`.
+    /// Which kind of part this is, which decides the accepted root element and
+    /// the block-level grammar.
+    part_kind: PartKind,
+    /// Note references that may stay inside an editable paragraph.
+    coexistence: NoteCoexistence,
+    /// Root element label used in warnings: `body`, `header`, `footer`,
+    /// `footnote` or `endnote`.
     block_label: &'static str,
     /// Which root element kind the part used, once one was seen.
     root_kind: Option<RootKind>,
     body_count: usize,
     body_closed: bool,
     document_closed: bool,
+}
+
+/// Which of the three XML grammars a parsed part follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PartKind {
+    /// The main document: one `w:document` root with one `w:body`.
+    Main,
+    /// A header or footer part: `w:hdr`/`w:ftr` (or `w:document`) root.
+    HeaderFooter,
+    /// A footnotes or endnotes part: a `w:footnotes`/`w:endnotes` root whose
+    /// children are note containers.
+    Notes(NoteKind),
+}
+
+impl PartKind {
+    /// Returns the note kind when this is a notes part.
+    fn notes(self) -> Option<NoteKind> {
+        match self {
+            Self::Notes(kind) => Some(kind),
+            Self::Main | Self::HeaderFooter => None,
+        }
+    }
 }
 
 /// The shape of the root element of one parsed part.
@@ -855,10 +1136,19 @@ enum RootKind {
     Document,
     /// `w:hdr` or `w:ftr`, which is itself the block container.
     HeaderFooter,
+    /// `w:footnotes` or `w:endnotes`, whose block container holds notes.
+    Notes,
 }
 
 impl<'a> Parser<'a> {
-    fn new(xml: &'a [u8], import: u64, first_index: usize, part: usize, role: PartRole) -> Self {
+    fn new(
+        xml: &'a [u8],
+        import: u64,
+        first_index: usize,
+        part: usize,
+        role: PartRole,
+        coexistence: NoteCoexistence,
+    ) -> Self {
         // The three structures implemented in the first tranche are always part
         // of the effective scope; optional structures are added when detected.
         let capabilities = [
@@ -868,12 +1158,19 @@ impl<'a> Parser<'a> {
         ]
         .into_iter()
         .collect::<BTreeSet<_>>();
+        let part_kind = match role {
+            PartRole::Main => PartKind::Main,
+            PartRole::Header(_) | PartRole::Footer(_) => PartKind::HeaderFooter,
+            PartRole::Footnote => PartKind::Notes(NoteKind::Footnote),
+            PartRole::Endnote => PartKind::Notes(NoteKind::Endnote),
+        };
         Self {
             reader: Reader::from_reader(xml),
             nodes: Vec::new(),
             scopes: Vec::new(),
             captures: Vec::new(),
             tables: Vec::new(),
+            notes: Vec::new(),
             draft: None,
             templates: Vec::new(),
             warnings: Vec::new(),
@@ -883,8 +1180,9 @@ impl<'a> Parser<'a> {
             import,
             part,
             first_index,
-            header_footer_part: !matches!(role, PartRole::Main),
-            block_label: "body",
+            part_kind,
+            coexistence,
+            block_label: part_kind.notes().map_or("body", NoteKind::label),
             root_kind: None,
             body_count: 0,
             body_closed: false,
@@ -931,6 +1229,13 @@ impl<'a> Parser<'a> {
                     return Err(invalid_package("the header or footer root is incomplete"));
                 }
             }
+            Some(RootKind::Notes) => {
+                if !self.body_closed {
+                    return Err(invalid_package(
+                        "the footnotes or endnotes root is incomplete",
+                    ));
+                }
+            }
         }
         if self.captures.iter().any(Option::is_some) {
             return Err(invalid_package("a part paragraph was not closed"));
@@ -949,10 +1254,17 @@ impl<'a> Parser<'a> {
     }
 
     fn root_expectation(&self) -> &'static str {
-        if self.header_footer_part {
-            "the header/footer part root must be w:hdr, w:ftr or w:document in the WordprocessingML namespace"
-        } else {
-            "the root must be w:document in the WordprocessingML namespace"
+        match self.part_kind {
+            PartKind::Main => "the root must be w:document in the WordprocessingML namespace",
+            PartKind::HeaderFooter => {
+                "the header/footer part root must be w:hdr, w:ftr or w:document in the WordprocessingML namespace"
+            }
+            PartKind::Notes(NoteKind::Footnote) => {
+                "the footnotes part root must be w:footnotes in the WordprocessingML namespace"
+            }
+            PartKind::Notes(NoteKind::Endnote) => {
+                "the endnotes part root must be w:endnotes in the WordprocessingML namespace"
+            }
         }
     }
 
@@ -982,17 +1294,27 @@ impl<'a> Parser<'a> {
                     return Err(invalid_package(self.root_expectation()));
                 }
                 match local.as_str() {
-                    "document" => {
+                    "document"
+                        if matches!(self.part_kind, PartKind::Main | PartKind::HeaderFooter) =>
+                    {
                         self.root_kind = Some(RootKind::Document);
                         Node::Document
                     }
-                    "hdr" | "ftr" if self.header_footer_part => {
+                    "hdr" | "ftr" if self.part_kind == PartKind::HeaderFooter => {
                         self.root_kind = Some(RootKind::HeaderFooter);
                         self.block_label = if local == "hdr" { "header" } else { "footer" };
                         self.body_count += 1;
                         // A header/footer root is itself the block container, so
                         // its children are dispatched exactly like w:body
                         // children.
+                        Node::Body
+                    }
+                    root if matches!(self.part_kind, PartKind::Notes(kind) if kind.root() == root) =>
+                    {
+                        // A notes part root is also the block container; its
+                        // children are w:footnote/w:endnote containers.
+                        self.root_kind = Some(RootKind::Notes);
+                        self.body_count += 1;
                         Node::Body
                     }
                     _ => return Err(invalid_package(self.root_expectation())),
@@ -1012,17 +1334,16 @@ impl<'a> Parser<'a> {
                 }
             }
             Parent::Body => {
-                if is_word_namespace(namespace.as_deref()) && local == "p" {
+                if self.part_kind.notes().is_some() {
+                    self.start_note_element(element, &local, &qualified_name, namespace.as_deref())?
+                } else if is_word_namespace(namespace.as_deref()) && local == "p" {
                     Node::Paragraph(self.new_paragraph(start, qualified_name, false))
                 } else if is_word_namespace(namespace.as_deref()) && local == "tbl" {
                     Node::Table(self.new_table())
                 } else if is_word_namespace(namespace.as_deref()) && local == "sectPr" {
                     Node::Opaque(None)
                 } else {
-                    let label = self.block_label;
-                    self.warnings.push(FidelityWarning::new(format!(
-                        "{label} block <{qualified_name}> is preserved unchanged and is not editable"
-                    )));
+                    self.warn_preserved_block(&qualified_name);
                     Node::Opaque(None)
                 }
             }
@@ -1037,6 +1358,9 @@ impl<'a> Parser<'a> {
             }
             Parent::Table(frame) | Parent::TableGroup(frame) => {
                 self.start_table_child(&local, &qualified_name, namespace.as_deref(), frame, start)?
+            }
+            Parent::Note(frame) => {
+                self.start_note_child(&local, &qualified_name, namespace.as_deref(), frame, start)?
             }
             Parent::Run(capture) => {
                 self.start_run_child(&local, namespace.as_deref(), capture, start, end)?
@@ -1075,20 +1399,32 @@ impl<'a> Parser<'a> {
             Parent::Root => {
                 // An empty `w:hdr`/`w:ftr` root is a legal, paragraph-free part
                 // (for example an empty first-page header), so it becomes an
-                // empty block container instead of an error.
-                if self.header_footer_part
-                    && is_word_namespace(namespace.as_deref())
+                // empty block container instead of an error. A notes part root
+                // may be empty in the same way.
+                let empty_root = if self.part_kind == PartKind::HeaderFooter
                     && matches!(local.as_str(), "hdr" | "ftr")
-                    && self.root_kind.is_none()
                 {
-                    self.root_kind = Some(RootKind::HeaderFooter);
-                    self.block_label = if local == "hdr" { "header" } else { "footer" };
-                    self.body_count += 1;
-                    self.body_closed = true;
-                    self.scopes.pop();
-                    return Ok(());
+                    Some(RootKind::HeaderFooter)
+                } else {
+                    match self.part_kind.notes() {
+                        Some(kind) if local == kind.root() => Some(RootKind::Notes),
+                        _ => None,
+                    }
+                };
+                let Some(root_kind) = empty_root else {
+                    return Err(invalid_package(self.root_expectation()));
+                };
+                if !is_word_namespace(namespace.as_deref()) || self.root_kind.is_some() {
+                    return Err(invalid_package(self.root_expectation()));
                 }
-                return Err(invalid_package(self.root_expectation()));
+                self.root_kind = Some(root_kind);
+                if root_kind == RootKind::HeaderFooter {
+                    self.block_label = if local == "hdr" { "header" } else { "footer" };
+                }
+                self.body_count += 1;
+                self.body_closed = true;
+                self.scopes.pop();
+                return Ok(());
             }
             Parent::Document => {
                 if local == "body" && is_word_namespace(namespace.as_deref()) {
@@ -1096,19 +1432,36 @@ impl<'a> Parser<'a> {
                 }
             }
             Parent::Body => {
-                if is_word_namespace(namespace.as_deref()) && local == "p" {
+                if self.part_kind.notes().is_some() {
+                    // An empty `w:footnote`/`w:endnote` contains no text and is
+                    // preserved verbatim; any other element gets the block
+                    // warning, exactly like an unknown body block.
+                    let empty_note = self.part_kind.notes().is_some_and(|kind| {
+                        is_word_namespace(namespace.as_deref()) && local == kind.element()
+                    });
+                    if !empty_note {
+                        self.warn_preserved_block(&qualified_name);
+                    }
+                } else if is_word_namespace(namespace.as_deref()) && local == "p" {
                     self.add_empty_paragraph(start, end, qualified_name, false);
                 } else if !(is_word_namespace(namespace.as_deref())
                     && matches!(local.as_str(), "tbl" | "sectPr"))
                 {
-                    let label = self.block_label;
-                    self.warnings.push(FidelityWarning::new(format!(
-                        "{label} block <{qualified_name}> is preserved unchanged and is not editable"
-                    )));
+                    self.warn_preserved_block(&qualified_name);
                 }
             }
             Parent::Table(frame) | Parent::TableGroup(frame) => {
                 self.empty_table_child(
+                    &local,
+                    &qualified_name,
+                    namespace.as_deref(),
+                    frame,
+                    start,
+                    end,
+                );
+            }
+            Parent::Note(frame) => {
+                self.empty_note_child(
                     &local,
                     &qualified_name,
                     namespace.as_deref(),
@@ -1149,6 +1502,9 @@ impl<'a> Parser<'a> {
             // Table containers only group markup; their cell paragraphs were
             // completed (or dropped) as they closed.
             Node::Table(_) | Node::TableGroup(_) => Ok(()),
+            // A note container only groups its paragraphs, which were completed
+            // (or dropped) as they closed.
+            Node::Note(_) => Ok(()),
             Node::Body => {
                 if self.body_closed {
                     return Err(invalid_package("w:body must appear exactly once"));
@@ -1215,6 +1571,7 @@ impl<'a> Parser<'a> {
         self.templates.push(ParagraphTemplate {
             id,
             part: self.part,
+            note: self.current_note_id(),
             start,
             end,
             self_closing: true,
@@ -1243,6 +1600,171 @@ impl<'a> Parser<'a> {
             poisoned: false,
         });
         frame
+    }
+
+    /// Returns the `w:id` of the innermost note that is still open, if any.
+    ///
+    /// The node stack is the authority here: a paragraph inside a table inside a
+    /// note is still a note paragraph, while a paragraph of the main body, a
+    /// header or a footer has no note ancestor.
+    fn current_note_id(&self) -> Option<String> {
+        self.nodes.iter().rev().find_map(|node| match node {
+            Node::Note(frame) => self.notes.get(*frame).map(|note| note.id.clone()),
+            _ => None,
+        })
+    }
+
+    /// Starts one `w:footnote` or `w:endnote` container inside a notes part.
+    ///
+    /// A normal note becomes a transparent block container like a table frame.
+    /// The separator, continuation-separator and continuation-notice notes are
+    /// numbering furniture, not note text: they stay byte-preserved and never
+    /// contribute a template. Anything else at that position is an unknown block
+    /// and gets the same warning as an unknown body block.
+    fn start_note_element(
+        &mut self,
+        element: &BytesStart<'_>,
+        local: &str,
+        qualified_name: &str,
+        namespace: Option<&str>,
+    ) -> Result<Node, DocxError> {
+        let Some(kind) = self.part_kind.notes() else {
+            return Err(invalid_package("note element outside a notes part"));
+        };
+        if !is_word_namespace(namespace) || local != kind.element() {
+            self.warn_preserved_block(qualified_name);
+            return Ok(Node::Opaque(None));
+        }
+        let id = self
+            .namespaced_attribute(
+                element,
+                "id",
+                &[TRANSITIONAL_WORD_NAMESPACE, STRICT_WORD_NAMESPACE],
+            )
+            .or_else(|| raw_attribute(element, "id"))
+            .unwrap_or_default();
+        let note_type = self.namespaced_attribute(
+            element,
+            "type",
+            &[TRANSITIONAL_WORD_NAMESPACE, STRICT_WORD_NAMESPACE],
+        );
+        if is_special_note(note_type.as_deref(), &id) {
+            return Ok(Node::Opaque(None));
+        }
+        Ok(Node::Note(self.new_note(id)))
+    }
+
+    /// Starts one note frame, remembering the current model size so the note can
+    /// be preserved verbatim if its markup cannot be traversed.
+    fn new_note(&mut self, id: String) -> usize {
+        let frame = self.notes.len();
+        self.notes.push(NoteFrame {
+            id,
+            paragraph_mark: self.document.paragraphs().len(),
+            template_mark: self.templates.len(),
+            poisoned: false,
+        });
+        frame
+    }
+
+    /// Dispatches a child of a note container.
+    ///
+    /// `w:p` becomes an ordinary model paragraph and `w:tbl` an ordinary table,
+    /// so all paragraph, table and hyperlink rules are shared with the body.
+    /// Anything else (a content control, custom XML, an alternative-format
+    /// chunk) keeps the whole note verbatim.
+    fn start_note_child(
+        &mut self,
+        local: &str,
+        qualified_name: &str,
+        namespace: Option<&str>,
+        frame: usize,
+        start: usize,
+    ) -> Result<Node, DocxError> {
+        if self.notes[frame].poisoned {
+            return Ok(Node::Opaque(None));
+        }
+        if !is_word_namespace(namespace) {
+            self.preserve_whole_note(
+                frame,
+                &format!("contains non-Word markup (<{qualified_name}>)"),
+            );
+            return Ok(Node::Opaque(None));
+        }
+        match local {
+            "p" => Ok(Node::Paragraph(self.new_paragraph(
+                start,
+                qualified_name.to_owned(),
+                false,
+            ))),
+            "tbl" => Ok(Node::Table(self.new_table())),
+            other => {
+                self.preserve_whole_note(frame, &unsupported_note_message(other));
+                Ok(Node::Opaque(None))
+            }
+        }
+    }
+
+    fn empty_note_child(
+        &mut self,
+        local: &str,
+        qualified_name: &str,
+        namespace: Option<&str>,
+        frame: usize,
+        start: usize,
+        end: usize,
+    ) {
+        if self.notes[frame].poisoned {
+            return;
+        }
+        if !is_word_namespace(namespace) {
+            self.preserve_whole_note(
+                frame,
+                &format!("contains non-Word markup (<{qualified_name}>)"),
+            );
+            return;
+        }
+        match local {
+            "p" => self.add_empty_paragraph(start, end, qualified_name.to_owned(), false),
+            "tbl" => {}
+            other => self.preserve_whole_note(frame, &unsupported_note_message(other)),
+        }
+    }
+
+    /// Keeps one whole note out of the model.
+    ///
+    /// The paragraphs that were already collected are removed again, so the note
+    /// stays entirely inside the byte gap between two templates and the save
+    /// copies it verbatim.
+    fn preserve_whole_note(&mut self, frame: usize, detail: &str) {
+        let (paragraph_mark, template_mark, subject) = {
+            let state = &mut self.notes[frame];
+            if state.poisoned {
+                return;
+            }
+            state.poisoned = true;
+            let label = self.block_label;
+            let subject = if state.id.is_empty() {
+                format!("{label} {}", frame + 1)
+            } else {
+                format!("{label} {}", state.id)
+            };
+            (state.paragraph_mark, state.template_mark, subject)
+        };
+        self.document.paragraphs_mut().truncate(paragraph_mark);
+        self.templates.truncate(template_mark);
+        let label = self.block_label;
+        self.warnings.push(FidelityWarning::new(format!(
+            "{subject} {detail}; the whole {label} is preserved unchanged and is not editable"
+        )));
+    }
+
+    /// Warns that one block element of the current part stays verbatim.
+    fn warn_preserved_block(&mut self, qualified_name: &str) {
+        let label = self.block_label;
+        self.warnings.push(FidelityWarning::new(format!(
+            "{label} block <{qualified_name}> is preserved unchanged and is not editable"
+        )));
     }
 
     /// Dispatches a child of a table structure container.
@@ -1440,7 +1962,18 @@ impl<'a> Parser<'a> {
             | "bookmarkEnd"
             | "proofErr"
             | "commentReference"
-            | "annotationRef" => Ok(Node::Opaque(Some(capture))),
+            | "annotationRef"
+            // The reference mark of a note (`w:footnoteRef`/`w:endnoteRef`) and
+            // the separator marks are numbering furniture: they carry no text
+            // and are copied byte-for-byte, so the text next to them stays
+            // editable.
+            | "footnoteRef"
+            | "endnoteRef"
+            | "separator"
+            | "continuationSeparator" => Ok(Node::Opaque(Some(capture))),
+            "footnoteReference" | "endnoteReference" if self.note_reference_coexists(local) => {
+                Ok(Node::Opaque(Some(capture)))
+            }
             other => {
                 self.mark_not_editable(capture, &unsupported_message(other));
                 Ok(Node::Opaque(Some(capture)))
@@ -1467,9 +2000,30 @@ impl<'a> Parser<'a> {
             | "bookmarkEnd"
             | "proofErr"
             | "commentReference"
-            | "annotationRef" => {}
+            | "annotationRef"
+            | "footnoteRef"
+            | "endnoteRef"
+            | "separator"
+            | "continuationSeparator" => {}
+            "footnoteReference" | "endnoteReference" if self.note_reference_coexists(local) => {}
             other => self.mark_not_editable(capture, &unsupported_message(other)),
         }
+    }
+
+    /// Returns `true` when the note reference `local` may stay inside an
+    /// editable paragraph.
+    ///
+    /// The reference is only a marker whose text lives in the notes part: once
+    /// that part is imported for editing the marker is preserved byte-for-byte
+    /// and the paragraph stays editable. When it is not imported the reference
+    /// keeps its host paragraph out of the model, exactly as before.
+    fn note_reference_coexists(&self, local: &str) -> bool {
+        let kind = match local {
+            "footnoteReference" => NoteKind::Footnote,
+            "endnoteReference" => NoteKind::Endnote,
+            _ => return false,
+        };
+        self.coexistence.allows(kind)
     }
 
     fn finish_run(&mut self, capture: usize) -> Result<(), DocxError> {
@@ -1539,6 +2093,7 @@ impl<'a> Parser<'a> {
         self.templates.push(ParagraphTemplate {
             id,
             part: self.part,
+            note: self.current_note_id(),
             start: state.start,
             end,
             self_closing: false,
@@ -1825,6 +2380,65 @@ fn unsupported_table_message(local: &str) -> String {
         _ => "unsupported markup",
     };
     format!("contains {category} (<w:{local}>)")
+}
+
+/// Names the note-level structure that keeps a whole note out of the model.
+fn unsupported_note_message(local: &str) -> String {
+    let category = if is_tracked_revision(local) {
+        "a tracked revision"
+    } else {
+        match local {
+            "sdt" | "sdtContent" => "a content control",
+            "customXml" => "custom XML markup",
+            "altChunk" => "an embedded alternative-format chunk",
+            "footnoteReference" | "endnoteReference" => "a note reference",
+            _ => "unsupported markup",
+        }
+    };
+    format!("contains {category} (<w:{local}>)")
+}
+
+/// Returns `true` for the notes that carry numbering furniture instead of note
+/// text.
+///
+/// Word marks the separator, continuation separator and continuation notice
+/// with `w:type`, and reserves the ids -1 (separator) and 0 (continuation
+/// separator) for them. Neither the type nor the id is ever a model paragraph:
+/// the bytes stay where they are.
+fn is_special_note(note_type: Option<&str>, id: &str) -> bool {
+    if let Some(note_type) = note_type {
+        let normalized = note_type.to_ascii_lowercase();
+        if matches!(
+            normalized.as_str(),
+            "separator" | "continuationseparator" | "continuationnotice"
+        ) {
+            return true;
+        }
+    }
+    matches!(id.trim().parse::<i64>(), Ok(-1 | 0))
+}
+
+/// Returns an attribute value by local name, ignoring its prefix and namespace.
+///
+/// This is only a fallback for producers that omit the `w:` prefix on note
+/// attributes; namespaced attributes are read through the namespace scopes.
+fn raw_attribute(element: &BytesStart<'_>, local: &str) -> Option<String> {
+    for attribute in element.attributes().with_checks(false) {
+        let Ok(attribute) = attribute else {
+            continue;
+        };
+        let Ok(key) = std::str::from_utf8(attribute.key.as_ref()) else {
+            continue;
+        };
+        if local_name(key) != local {
+            continue;
+        }
+        return attribute
+            .unescape_value()
+            .ok()
+            .map(std::borrow::Cow::into_owned);
+    }
+    None
 }
 
 fn unsupported_message(local: &str) -> String {

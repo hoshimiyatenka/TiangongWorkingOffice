@@ -1,10 +1,10 @@
 # DOCX 可编辑范围与能力开关（工作流 G）
 
-- 状态：第 4 轮（tranche 4）完成，范围项 4–8（超链接文本、书签、简单列表、表格文本、页眉页脚文本）已开放为 Editable，9–12 仍仅做结构检测
-- 基线：`49f1629`（merge wf/g3-docx-table-text；第 3 轮开放表格单元格文本）
-- 分支：`wf/g4-docx-header-footer`
+- 状态：第 5 轮（tranche 5）完成，范围项 4–9（超链接文本、书签、简单列表、表格文本、页眉页脚文本、脚注尾注文本）已开放为 Editable，10–12 仍仅做结构检测
+- 基线：`6662c98`（merge integration/phase3-gh；第 4 轮开放页眉页脚文本）
+- 分支：`wf/g5-docx-footnotes`
 - Crate：`crates/tiangong-docx`
-- 作用：定义 DOCX 可编辑范围的 12 项矩阵、能力开关（capability）公开 API、保真写回门禁，并明确四轮已实现与后续计划的边界。
+- 作用：定义 DOCX 可编辑范围的 12 项矩阵、能力开关（capability）公开 API、保真写回门禁，并明确五轮已实现与后续计划的边界。
 
 ## 1. 能力开关模型
 
@@ -28,21 +28,27 @@
 - `ParagraphLocation`（`Body` / `Header { part, kind }` / `Footer { part, kind }`，非穷尽）：一个模型段落位于哪个部件，`part` 为 ZIP 内的部件名（如 `word/header1.xml`）；
 - `ImportedDocx::paragraph_locations() -> &[ParagraphLocation]`：与 `document().paragraphs()` 逐项对齐的导入时快照。
 
+第 5 轮新增（同为附加）：
+
+- `ParagraphLocation::Footnote { part, id }` / `ParagraphLocation::Endnote { part, id }`：一个模型段落属于哪个注释部件、哪一条注释（`id` 为 `w:footnote`/`w:endnote` 的 `w:id` 原文，如 `"1"`）。变体追加在既有变体之后，枚举仍为非穷尽；
+- 段落顺序因此固定为：全部正文段落 → 页眉部件（按引用顺序）→ 页脚部件（按引用顺序）→ 脚注部件 → 尾注部件。
+
 `Paragraph` 的相等性、`ParagraphId` 身份、编辑器 API 均未改变；部件信息只存在于上述附加元数据中。
 
 状态语义：
 
-- **Editable**：结构内的文本可经文档模型编辑，并由保真写回落到原始 `<w:t>`。第 1–3 项，以及第 2 轮开放的超链接文本、书签旁文本、简单列表文本、第 3 轮开放的表格单元格段落文本、第 4 轮开放的页眉页脚段落文本都属于此类。
+- **Editable**：结构内的文本可经文档模型编辑，并由保真写回落到原始 `<w:t>`。第 1–3 项，以及第 2 轮开放的超链接文本、书签旁文本、简单列表文本、第 3 轮开放的表格单元格段落文本、第 4 轮开放的页眉页脚段落文本、第 5 轮开放的注释段落文本都属于此类。
 - **PreservedReadOnly**：结构本身永不修改、逐字节保留；同一段落中与之共存的普通文本仍可编辑（批注锚点）。页眉页脚只在"没有任何被引用部件成功导入"时保持此状态。
-- **Unsupported**：结构使所在段落不进入可编辑模型，整段逐字节保留；要编辑需后续轮次的能力开关（字段、修订、图片、公式、脚注引用）。
+- **Unsupported**：结构使所在段落不进入可编辑模型，整段逐字节保留；要编辑需后续轮次的能力开关（字段、修订、图片、公式），或在注释部件无法导入时描述注释引用。
 
-第 1–3 项始终以 `Editable` 报告；可选结构仅在包内出现时报告一次，未出现则不出现（`capability(id)` 返回 `None`）。页眉页脚是第一个"状态按导入结果决定"的结构：`CapabilityId::state()` 给出的是无部件导入时的默认值（`PreservedReadOnly`），导入层在至少一个被引用部件成功导入时用 `Editable` 覆盖，并在消息中说明原因。
+第 1–3 项始终以 `Editable` 报告；可选结构仅在包内出现时报告一次，未出现则不出现（`capability(id)` 返回 `None`）。页眉页脚与脚注尾注是"状态按导入结果决定"的结构：`CapabilityId::state()` 给出的是无部件导入时的默认值（前者 `PreservedReadOnly`，后者 `Unsupported`），导入层在至少一个被引用部件成功导入时用 `Editable` 覆盖，并在消息中说明原因。
 
 `FidelityWarning` 保持原样：能力开关是附加的结构化视图，不替换也不减少既有警告。检测在三处进行，共用同一判定：
 
 1. 主文档 XML 扫描（`fidelity.rs` 的解析器，记录元素类型并决定段落是否可编辑），同时记录 `w:sectPr` 中的 `w:headerReference`/`w:footerReference`（`r:id` + `w:type`）；
-2. 主部件的关系部件（`word/_rels/document.xml.rels`，路径按主部件名推导）：解析 `Relationship` 的 Id/Type/Target/TargetMode，把引用解析到包内部件；
-3. 包级部件（`docx.rs` 读取 `[Content_Types].xml` 的 `Override` 并校验 ZIP 实体存在）：页眉、页脚、脚注、尾注、批注。
+2. 主文档注释引用预扫描（`scan_note_references`，只读元素局部名与 `id` 属性）：得到被引用的脚注/尾注 id 集合，决定是否尝试导入注释部件；
+3. 主部件的关系部件（`word/_rels/document.xml.rels`，路径按主部件名推导）：解析 `Relationship` 的 Id/Type/Target/TargetMode，把页眉/页脚引用与注释关系解析到包内部件；关系部件只读一次、按需告警；
+4. 包级部件（`docx.rs` 读取 `[Content_Types].xml` 的 `Override` 并校验 ZIP 实体存在）：页眉、页脚、脚注、尾注、批注。
 
 ## 2. 12 项范围矩阵
 
@@ -58,7 +64,7 @@
 | 6 | 简单列表 | Editable | `w:pPr/w:numPr` 不进入模型，段落文本正常进入 | 列表段落文本可编辑 | `numPr` 与 `numbering.xml` 逐字节保留，部件哈希不变 | 修改列表层级/编号定义、把段落移入或移出列表、增删列表段落（结构性编辑被段落计数校验拒绝） | — | 已实现 |
 | 7 | 表格文本 | Editable | `w:tbl`/`w:tr`/`w:tc` 作为**透明容器**：只有单元格里的 `w:p` 成为模型段落（一个单元格段落 = 一个模型段落），按文档顺序编号；`w:tblPr`、`w:tblGrid`（含 `w:gridCol`）、`w:trPr`、`w:tcPr`（宽度、合并、边框、底纹、阴影）为不透明标记，不占用任何文本槽 | 单元格段落文本按其文档顺序索引编辑；段内 `w:pPr`/`w:rPr` 由段落模板覆盖，编辑不触碰 | 只重写变化的 `<w:t>`；表格、行、单元格的开闭标签与上述属性组逐字节复制（模板区间严格嵌套在表格字节内，游标只复制间隙），未变化的单元格段落原样输出 | 增删行列、修改宽度/边框/合并/表格样式；表格级不可遍历标记（`w:sdt`、`w:customXml`、`w:altChunk`、非 Word 命名空间元素）使**整张表**退出模型；单元格段落内含字段/图片/修订/注释引用/公式/`w:sdt` 时该段退出模型、其余单元格仍可编辑 | 单元格段落级沿用既有段落警告（如 `table cell paragraph N contains a field (<w:fldChar>) ...`）；表格级为 `table N contains a content control (<w:sdt>); the whole table is preserved unchanged and is not editable` | 已实现 |
 | 8 | 页眉页脚文本 | Editable（至少一个被引用部件成功导入）/ PreservedReadOnly（其余情况） | 在主部件关系部件中按 `r:id` 解析每个 `w:sectPr/w:headerReference`/`w:footerReference`，Target 相对主部件目录解析（支持 `/word/header1.xml` 绝对形式与 `../` 相对形式）；`w:hdr`/`w:ftr` 根与 `w:body` 一样作为**块容器**，每个页眉/页脚段落 = 一个模型段落，`w:pPr`/`w:rPr`、表格与超链接规则完全复用正文解析器；段落追加在全部正文段落之后：先是按引用顺序的页眉部件，再是按引用顺序的页脚部件，共享部件只导入一次 | 页眉/页脚段落按模型索引编辑；`paragraph_locations()` 标明每段属于哪个部件；结构与正文同一套校验 | 按部件分组渲染：只有发生变化的段落所在部件被重写，且只改 `<w:t>`；未变化的部件（含主文档）逐字节 raw copy，BOM 按部件保留；内容类型与关系部件永不重写；共享部件只写一次 | 新增/删除/继承页眉页脚，切换"首页不同/奇偶页"，改动节的引用关系（属于结构编辑，被段落计数/身份校验或能力开关拒绝）；引用解析不到内部部件；页眉/页脚内含 `w:altChunk` 或非 Word 根元素；外部（`TargetMode="External"`）目标 | 无法解析时：`the header reference rId3 has no relationship in /word/_rels/document.xml.rels; that header is preserved unchanged and is not editable`；部件不可用时：`header part /word/header1.xml could not be imported: ...; it is preserved unchanged and is not editable`；只读兜底：`the package declares or references header or footer parts, but none of them could be imported for editing; ...`；段落级沿用既有措辞（`header paragraph N contains a field ...`） | 已实现 |
-| 9 | 脚注和尾注 | Unsupported | 含 `footnoteReference`/`endnoteReference` 的段落不进入模型；脚注/尾注部件不导入 | 引用所在段落整段不可编辑 | 引用段落与部件逐字节保留 | 编辑脚注/尾注文本、增删注释 | `body paragraph N contains a note reference (<w:footnoteReference>); it is preserved unchanged and is not editable` | 仅检测 |
+| 9 | 脚注和尾注 | Editable（至少一个被引用的注释部件成功导入）/ Unsupported（其余情况，与第 4 轮前一致） | 主文档预扫描 `w:footnoteReference`/`w:endnoteReference` 的 id；只有正文确实引用某类注释时才尝试导入对应部件（`w:footnotes`/`w:endnotes`，经主部件关系部件按关系 Type 解析，支持 transitional/strict 命名空间与自定义部件名）；`w:footnotes`/`w:endnotes` 根是**块容器**，其中每个 `w:footnote`/`w:endnote` 又是**透明块容器**（与表格框架同构）：其内部 `w:p` 成为模型段落、`w:tbl` 走共享表格规则，`w:pPr`/`w:rPr`/超链接/书签规则完全复用；分隔符注（`w:type="separator"`、`"continuationSeparator"`、`"continuationNotice"` 及约定 id -1/0）不是注释正文，不进入模型、逐字节保留；注释内的引用标记 `w:footnoteRef`/`w:endnoteRef` 为共存内联标记，其旁文本照常可编辑 | 注释段落按模型索引编辑（追加在正文/页眉/页脚段落之后）；`paragraph_locations()` 给出 `Footnote`/`Endnote` 与部件名、注释 id；引用所在正文段落在对应部件导入后仍可编辑：`w:footnoteReference`/`w:endnoteReference` 作为共存标记逐字节保留（含 `w:customMarkFollows`、run 属性），不贡献文本 | 按部件分组渲染：只有发生变化的段落所在部件被重写，且只改 `<w:t>`；未变化的注释部件、正文、页眉页脚、关系部件与内容类型逐字节 raw copy（BOM 按部件保留）；注释 id、分隔符注、编号设置（`settings.xml`/`w:sectPr` 的 `w:footnotePr`/`w:endnotePr`）永不重写 | 增删注释或注释段落、改变编号格式/起始编号/编号方式（结构性编辑被段落计数/身份校验拒绝，其余没有 API 能表达）；注释部件缺失/无法解析/关系指向外部或不属于包内；注释部件根不是对应 `w:footnotes`/`w:endnotes`；注释内含 `w:sdt`/`w:customXml`/`w:altChunk`/块级修订时整条注退出模型；注释段落内含字段/图片/修订/公式时该段退出模型、同部件其他段仍可编辑 | 无法导入时：`footnote part /word/footnotes.xml is not usable (...); it is preserved unchanged and is not editable`、`the main document references footnotes but /word/_rels/document.xml.rels has no footnotes relationship; footnote text is preserved unchanged and is not editable`、`footnote part /word/footnotes.xml could not be imported: ...`；未导入时引用段落仍报 `body paragraph N contains a note reference (<w:footnoteReference>); it is preserved unchanged and is not editable`；注释级别 `footnote 1 contains a content control (<w:sdt>); the whole footnote is preserved unchanged and is not editable`；注释段落级 `footnote paragraph N contains a field (<w:fldChar>) ...` | 已实现 |
 | 10 | 批注 | PreservedReadOnly | `commentRangeStart`/`commentRangeEnd`/`commentReference` 为不透明标记；批注部件不导入 | 被批注的普通文本可编辑 | 锚点、引用与 `comments.xml` 逐字节保留 | 新增/回复/删除批注，编辑批注正文 | — | 仅检测 |
 | 11 | 修订模式 | Unsupported | 含 `w:ins`/`w:del`/`moveFrom`/`moveTo`/`*PrChange` 等的段落不进入模型 | 整段不可编辑 | 修订标记逐字节保留 | 接受/拒绝修订、以修订模式编辑、显示/隐藏修订 | `body paragraph N contains a tracked revision (<w:ins>); it is preserved unchanged and is not editable` | 仅检测 |
 | 12 | 字段和目录 | Unsupported | 含 `w:fldSimple`/`w:fldChar`/`w:instrText` 的段落不进入模型 | 整段不可编辑 | 字段指令与结果逐字节保留 | 更新字段、生成/更新目录、编辑 `TOC` 结果 | `body paragraph N contains a field (<w:fldChar>); it is preserved unchanged and is not editable` | 仅检测 |
@@ -69,7 +75,9 @@
 `body block <name> is preserved unchanged and is not editable`。
 页眉/页脚部件中的未知块使用同一措辞，只把主语换成部件角色：
 `header block <name> is preserved unchanged and is not editable`（或 `footer block`）。
+注释部件中的未知块同样换主语：`footnote block <name> ...`（或 `endnote block`）。
 第 8 项段落级警告同样按部件换主语：`header paragraph N contains a field (<w:fldChar>) ...`，
+第 9 项为 `footnote paragraph N ...` / `endnote paragraph N ...`，
 正文仍是 `body paragraph N ...`。
 
 ## 3. 能力开关如何约束保真写回
@@ -84,8 +92,11 @@
 8. **页眉/页脚部件是"第二个块容器"。** 第 4 轮把同一个解析器参数化：主部件只接受 `w:document` 根（内含唯一 `w:body`），页眉/页脚部件接受 `w:hdr`/`w:ftr` 根（根元素本身就是块容器）或 `w:document`。`Parent::Body` 的派发规则（`w:p`、`w:tbl`、`w:sectPr`、未知块警告）被逐字复用，因此页眉里的表格、超链接、书签与"段落退出模型"的判定与正文完全一致，警告措辞按部件换成 `header/footer paragraph N`。每个 `ParagraphTemplate` 记录它来自哪个部件（`part` 索引），字节区间只在该部件的 XML 内有意义；段落身份 `ParagraphId` 用全局（跨部件）模板序号，因此编辑器与既有校验无需改动。
 9. **按部件分组渲染，未变化部件逐字节保留。** `render_parts` 先用一份全局段落计数与身份校验（顺序、身份、部件内区间递增），再把每个段落的文本写回它所属部件的输出缓冲区，最后为每个部件补齐尾部字节。只有渲染结果与原字节不同的部件才进入重写集合，其余条目（包括未变化的主部件与页眉/页脚部件）走 `raw_copy_file`，BOM 标志按部件保存与恢复；`[Content_Types].xml` 与所有 `.rels` 永不进入重写集合。共享部件（被多个节引用或经多个关系指向同一 Target）只导入一次、只写一次，因为部件名去重发生在导入阶段。
 10. **引用解析失败只降级、不失败。** 关系部件缺失或无法解析、`r:id` 找不到关系、关系类型与页眉/页脚不符、`TargetMode="External"`、Target 逃出包根或部件缺失、部件根不是 `w:hdr`/`w:ftr`/`w:document`、部件 XML 畸形 —— 全部转成 `FidelityWarning` 并让该部件保持只读；主文档解析失败仍按既有语义直接报错。只有至少一个部件成功导入时 `HeaderFooterText` 才是 `Editable`。
+11. **注释部件是"第三个块容器"，注释引用是"条件共存标记"。** 第 5 轮把注释部件接入同一个解析器：`w:footnotes`/`w:endnotes` 根作为块容器，其子节点 `w:footnote`/`w:endnote` 又各自作为与 `TableFrame` 同构的透明块容器（记录段落/模板快照，可整条回滚）；`w:p` 与 `w:tbl` 分别走既有的"段落"与"表格"规则，因此注释内的 pPr/rPr、超链接、书签、合并单元格、嵌套表格与正文完全同一条代码路径，警告主语换成 `footnote`/`endnote`。分隔符注与续行分隔符注按 `w:type` 与约定 id（-1/0）识别，直接作为不透明字节保留、不产生模板。注释内的 `w:footnoteRef`/`w:endnoteRef`（以及可能出现的 `w:separator`/`w:continuationSeparator`）是无文本的共存标记，因此"引用标记 + 正文"的普通注段落仍然可编辑。
+12. **注释引用的可编辑性是"按导入结果"决定的，而不是静态能力表。** 正文里的 `w:footnoteReference`/`w:endnoteReference` 默认（`Unsupported`）仍让所在段落退出模型。为了在解析正文之前就知道"注释文本是否会导入"，导入流程先做两件轻量事：预扫描正文的注释引用 id，按关系 Type 解析并**试解析**对应注释部件；只有试解析成功的部件才进入导入计划，同时把"该类型注释引用可与文本共存"传给正文解析器。因此"部件缺失/关系无法解析/部件无法解析"三种情况都退回第 4 轮前行为（段落退出模型 + 警告），不存在"引用可编辑但注释只读"的中间状态。
+13. **未变化部件仍逐字节保留。** 注释部件与页眉/页脚部件共用同一渲染路径（`render_parts` 的全局段落计数/身份/顺序校验 + 按部件缓冲 + 未变化部件 `raw_copy_file`），因此注释 id、分隔符注、`w:footnotePr`/`w:endnotePr` 与 `settings.xml` 永远不被重写；改动注释文本以外的任何东西（增删注释、增删注释段落、重排注释）都会命中段落计数/身份校验并被拒绝。
 
-第 1 轮把超链接从"整段不可编辑"调整为"标记只读、周边文本可编辑"；第 2 轮进一步把链接文本纳入模型，但链接元素与其属性仍只读；第 3 轮用同样的"透明容器 + 不透明属性组"模式把单元格段落纳入模型，表格结构字节仍只读；第 4 轮把"块容器"抽象参数化，让页眉/页脚部件复用同一解析器，并把渲染从"一个主部件"扩展为"按部件分组、未变化部件逐字节 raw copy"。后续把某一项从 `Unsupported` 提升为可编辑时，只需扩展能力状态与文本建模，共存判定无需再改。
+第 1 轮把超链接从"整段不可编辑"调整为"标记只读、周边文本可编辑"；第 2 轮进一步把链接文本纳入模型，但链接元素与其属性仍只读；第 3 轮用同样的"透明容器 + 不透明属性组"模式把单元格段落纳入模型，表格结构字节仍只读；第 4 轮把"块容器"抽象参数化，让页眉/页脚部件复用同一解析器，并把渲染从"一个主部件"扩展为"按部件分组、未变化部件逐字节 raw copy"；第 5 轮把"透明块容器"模式复用到注释容器、把"共存标记"从静态能力表扩展为按导入结果决定。后续把某一项从 `Unsupported` 提升为可编辑时，只需扩展能力状态与文本建模，共存判定无需再改。
 
 ## 4. 各轮已实现与后续计划
 
@@ -93,17 +104,19 @@
 - **第 2 轮（tranche 2）**：第 4 项超链接文本（透明容器，链接目标只读）；第 5 项书签（标记逐字节保留，名称/id 不可改）；第 6 项简单列表（`numPr` 与 `numbering.xml` 逐字节保留）。三项的能力状态提升为 `Editable`。
 - **第 3 轮（tranche 3）**：第 7 项表格文本。`w:tbl`/`w:tr`/`w:tc` 成为透明结构容器，单元格段落按文档顺序进入模型；第 7 项能力状态提升为 `Editable`，消息说明"单元格段落文本可编辑，表格标记/合并/宽度/行列结构/边框/底纹/阴影逐字节保留，表格结构调整不支持"。工作流 H 的 `write_atomic` 文件写入路径未改动。
 - **第 4 轮（tranche 4）**：第 8 项页眉页脚文本。新增关系部件解析与 Target 解析、`w:hdr`/`w:ftr` 根支持、按部件分组渲染；页眉/页脚段落追加在正文之后，`paragraph_locations()` 暴露每段所属部件；第 8 项在至少一个被引用部件成功导入时提升为 `Editable`，否则保持 `PreservedReadOnly` 并给出原因警告。工作流 H 的 `write_atomic` 文件写入路径未改动。
-- **计划（后续轮次）**：9 脚注尾注 → 10 批注 → 11 修订模式（接受/拒绝）→ 12 字段与目录。每项按工作流要求补齐：导入模型 / 编辑规则 / 保真写回规则 / 不支持场景 / 警告信息 / 合成测试 / 真实 Office 样本 / 部件哈希检查。
+- **第 5 轮（tranche 5）**：第 9 项脚注尾注文本。关系部件改为"只读一次、按需告警"，新增注释引用预扫描、`w:footnotes`/`w:endnotes` 根与 `w:footnote`/`w:endnote` 透明块容器、分隔符注识别、`w:footnoteRef`/`w:endnoteRef` 共存标记；注释段落追加在页眉页脚段落之后，`paragraph_locations()` 新增 `Footnote`/`Endnote`；正文注释引用在对应部件导入后作为共存标记留在可编辑段落里，否则维持第 4 轮前行为。第 9 项在至少一个被引用注释部件成功导入时提升为 `Editable`，否则保持 `Unsupported` 并给出原因警告。工作流 H 的 `write_atomic` 文件写入路径未改动，工作流 I 的 crate 未触碰。
+- **仍不支持（后续轮次）**：10 批注（`commentRangeStart`/`commentRangeEnd`/`commentReference` 为不透明标记，批注正文只读）→ 11 修订模式（含修订标记的段落退出模型，不提供接受/拒绝）→ 12 字段与目录（字段段落退出模型，不提供更新）。每项按工作流要求补齐：导入模型 / 编辑规则 / 保真写回规则 / 不支持场景 / 警告信息 / 合成测试 / 真实 Office 样本 / 部件哈希检查。
 
-公开面兼容性：`Capability`、`CapabilityId`、`CapabilityState` 为第 1 轮新增导出，`CapabilityId`/`CapabilityState` 标记 `#[non_exhaustive]`，后续新增变体不破坏调用方；第 4 轮新增 `HeaderFooterKind`、`ParagraphLocation` 与 `ImportedDocx::paragraph_locations()`（均为附加，新类型标记 `#[non_exhaustive]`），既有类型、错误变体、`FidelityWarning` 与全部既有签名未改动；`DocxError` 只新增 crate 内部的 `with_part` 辅助方法。
+公开面兼容性：`Capability`、`CapabilityId`、`CapabilityState` 为第 1 轮新增导出，`CapabilityId`/`CapabilityState` 标记 `#[non_exhaustive]`，后续新增变体不破坏调用方；第 4 轮新增 `HeaderFooterKind`、`ParagraphLocation` 与 `ImportedDocx::paragraph_locations()`（均为附加，新类型标记 `#[non_exhaustive]`）；第 5 轮只给 `ParagraphLocation` 追加 `Footnote`/`Endnote` 两个变体（该枚举已是非穷尽，调用方必须带通配分支），没有新增或改动任何公开函数签名、错误变体或 `FidelityWarning`；`DocxError` 仍只有 crate 内部的 `with_part` 辅助方法。
 
 ## 5. 合成测试与真实 Office 样本
 
-- 合成测试位于 `crates/tiangong-docx/tests/fidelity.rs`，复用其中的确定性包构建器（`build_package_with_parts` 可声明页眉/页脚/脚注/尾注/批注/编号部件，第 4 轮新增 `build_header_footer_package` 生成带 `w:sectPr` 引用、关系部件条目与部件实体的包），覆盖：默认能力列表、14 种结构的能力检测、超链接与书签共存文本编辑、修订段落只读与拒绝、字符/段落样式字节保留、追加模型 run 时的 `rPr` 保留、非主部件 SHA-256 一致与"仅预期文本节点变化"。
+- 合成测试位于 `crates/tiangong-docx/tests/fidelity.rs`，复用其中的确定性包构建器（`build_package_with_parts` 可声明页眉/页脚/脚注/尾注/批注/编号部件，第 4 轮新增 `build_header_footer_package` 生成带 `w:sectPr` 引用、关系部件条目与部件实体的包，第 5 轮把它扩展为也可声明 footnotes/endnotes 关系并通过 `build_notes_package` 复用），覆盖：默认能力列表、14 种结构的能力检测、超链接与书签共存文本编辑、修订段落只读与拒绝、字符/段落样式字节保留、追加模型 run 时的 `rPr` 保留、非主部件 SHA-256 一致与"仅预期文本节点变化"。
 - 第 2 轮新增：链接内/前/后编辑与跨边界替换、边界光标归属、删除全部链接文本保留空 `w:hyperlink`、`r:id` 与 `w:anchor` 两种链接的属性字节一致、书签前/内/后与跨标记删除、run 内标记与 id 复用顺序、列表段落文本编辑保留 `numPr` 与 `numbering.xml` 哈希、链接内 drawing/field 使整段不进入模型且结构性编辑被拒绝、以及 4–6 项状态为 `Editable` 且其余状态不变。
 - 第 3 轮新增（`tests/fidelity.rs` 末尾"table cell text"小节）：2×2 表格单元格编辑（仅该 `<w:t>` 变化、`tblPr`/`tblGrid`/`trPr`/`tcPr`/`gridCol` 逐字节保留、重新导入得到 4 个单元格段落）；正文—表格—正文交错的文档顺序与中间单元格编辑；`gridSpan`+`vMerge` 合并单元格编辑（含 continuation 单元格的空 `<w:p/>` 原样保留）；嵌套表格递归编辑；单元格段落含字段时整段只读且同表另一单元格可编辑（警告 `table cell paragraph 1 contains a field ...`）；表格级 `w:sdt` 使整张表保留并给出 `table N contains a content control ...` 警告；新增单元格段落/重排单元格段落被 `UnsupportedFidelityEdit` 拒绝且不产生输出文件；表格包未改动保存全部件字节一致；表格段落内 `Editor` 撤销/重做后写回文本正确。
 - 第 4 轮新增（`tests/fidelity.rs` 末尾"header and footer text"小节）：页眉编辑只改该部件的预期 `<w:t>`，主文档/其他页眉/页脚/`.rels`/`[Content_Types].xml` 的 SHA-256 不变，重新导入得到新页眉文本且正文不变；页脚编辑（保留 `w:pPr`）；同一节引用 default/first/even 三个页眉时的导入顺序与 `kind`；同一部件被两个节引用时只导入一次、只写一次（共享/链接页眉）；正文与页眉同一次保存（各部件只改预期文本节点）；含页眉页脚的包未改动保存时全部件字节一致；页眉段含字段时该段只读（警告 `header paragraph 1 contains a field ...`）而同部件另一段仍可编辑、字段指令字节不变；引用无法解析时导入成功、能力为 `PreservedReadOnly`、有警告、正文照常编辑保存；外来根（`w:altChunk`）部件整体只读且有警告；`paragraph_locations()` 与段落数对齐并正确区分正文/表格/页眉/页脚；页眉段落内 `Editor` 撤销/重做后写回文本正确；页眉内表格单元格文本可编辑且表格结构字节保留；页眉部件的 UTF-8 BOM 在重写后保留；自定义主部件名（`word/custom/main-document.xml`）通过自己的 `word/custom/_rels/main-document.xml.rels` 与相对 Target 解析页眉。`tests/package_fidelity.rs` 的旧"页眉页脚只读"期望已更新为"正文之后追加页眉页脚段落"。
-- 真实 Office 样本方向：测试同时导入 `tests/support/office_samples.rs` 的确定性 `rich_docx()`（含标题样式、2×2 表格、图片、PAGE 字段、修订插入），断言其能力状态并断言 4 个单元格段落按文档顺序进入模型，无需真实 Word/WPS 文件。需要人工验证时设置 `TIANGONG_OFFICE_SAMPLE_DIR` 导出样本，按 `scripts/office/word-acceptance.ps1` / `wps-acceptance.ps1` 执行；Office 验收仍为外部步骤。**第 4 轮的页眉页脚路径只用合成包验证过，未在真实 Word/WPS 生成的包上验证。**
+- 第 5 轮新增（`tests/fidelity.rs` 末尾"footnote and endnote text"小节，新增 16 个测试）：注释文本编辑只改 `word/footnotes.xml`（或 `word/endnotes.xml`）的预期 `<w:t>`，正文/页眉/页脚/`.rels`/`[Content_Types].xml` 的 SHA-256 不变，分隔符注与 `w:footnoteRef`/`w:pPr`/`w:rPr` 字节保留，重新导入得到新注释文本；同一部件两条注释一次保存各改一处；分隔符注/续行分隔符注不进入模型且未被警告、未改动保存全部件字节一致（该用例使用带换行缩进的"Word 形状"注释部件）；正文注释引用（含 `w:customMarkFollows` 与 run 属性）在注释导入后仍可编辑且引用字节不变；注释段落含字段时该段只读（警告 `footnote paragraph 1 contains a field ...`）而同注另一段仍可编辑、字段指令字节不变；整条注含 `w:sdt` 时整注退出模型（警告 `footnote 1 contains a content control ...`）而同部件另一条注仍可编辑；注释部件缺失/关系不存在时导入成功、引用段落退出模型、能力为 `Unsupported`、有警告且正文照常保存；`paragraph_locations()` 与段落数对齐并正确标注 `Footnote`/`Endnote` 与注释 id；注释段落内 `Editor` 撤销/重做后写回文本正确；新增/删除注释段落被 `UnsupportedFidelityEdit` 拒绝且不产生输出文件；注释内表格单元格文本可编辑且表格结构字节保留；含脚注/尾注/页眉的包未改动保存时全部件字节一致；声明但未被引用的注释部件不产生段落、能力保持 `Unsupported` 且保存字节一致；`write_as_new_docx` 不把注释段落写进新正文。
+- 真实 Office 样本方向：测试同时导入 `tests/support/office_samples.rs` 的确定性 `rich_docx()`（含标题样式、2×2 表格、图片、PAGE 字段、修订插入），断言其能力状态并断言 4 个单元格段落按文档顺序进入模型，无需真实 Word/WPS 文件。需要人工验证时设置 `TIANGONG_OFFICE_SAMPLE_DIR` 导出样本，按 `scripts/office/word-acceptance.ps1` / `wps-acceptance.ps1` 执行；Office 验收仍为外部步骤。**第 4 轮的页眉页脚路径与第 5 轮的注释路径都只用合成包验证过，未在真实 Word/WPS 生成的包上验证。**
 
 ## 6. 已知限制
 
@@ -115,9 +128,14 @@
 - 嵌套表格递归支持，但一个单元格里"表格 + 表格后段落"的段落顺序由文档顺序决定，编辑器不提供表格网格导航；表格级不可遍历标记（`w:sdt`、`w:customXml`、`w:altChunk`、非 Word 命名空间元素）会使整张表退出模型，即使是仅包裹一行的内容控件。
 - 页眉页脚只开放已有部件的文本：新增/删除页眉页脚、切换"首页不同/奇偶页"、改变节引用哪个部件都属于结构编辑（新增/删除段落会命中段落计数校验；改引用需要改写 `sectPr` 与关系部件，当前没有 API 能表达）。"页眉不同/链接到前一节"这类关系本身只读。
 - 页眉页脚部件只在 `w:sectPr` 引用了它时才导入：包内存在但未被引用（或引用的关系/部件缺失）的部件不产生段落，`HeaderFooterText` 保持 `PreservedReadOnly` 并给出警告。没有被任何实现使用的属性（`w:type` 之外）不读取。
-- `w:type` 相同的部件若被多个节以不同 `kind` 引用，`paragraph_locations()` 报告第一次引用的 `kind`。
-- `write_as_new_docx` / `write_new_docx_file` 从模型新建最小包，会把模型里的页眉/页脚段落当作普通正文段落写入新的 `word/document.xml`（新包没有页眉页脚部件）。要保留页眉页脚必须用保真另存。
+- 脚注尾注只开放已有注释的文本：新增/删除注释、增删注释段落、改变编号格式/起始编号/编号方式都属于结构编辑（段落计数/身份校验拒绝，或根本没有 API 可表达）。注释 id、分隔符注与 `settings.xml` 中的编号设置只读。
+- 注释部件只在正文确实引用了该类注释时才导入：包内声明了 `word/footnotes.xml` 但正文没有任何 `w:footnoteReference` 时，该部件不产生段落，`FootnotesEndnotes` 仍被检测到但保持 `Unsupported`。反过来，正文引用了注释但部件解析失败时同样退回"引用段落只读"。
+- 注释内的引用标记 `w:footnoteRef`/`w:endnoteRef` 与 `w:separator`/`w:continuationSeparator` 作为共存标记保留：它们不贡献文本，因此注释段落的模型文本不包含自动编号/分隔符字形。
+- `w:footnote`/`w:endnote` 的 `w:type` 与约定 id（-1/0）共同判定"分隔符注"；若某生产方用 id 0 存放正常注释，该注释会被当作分隔符注而保持只读（不产生段落，也不破坏字节）。
+- 注释部件在导入时会被解析两次（正文解析前试解析一次以决定引用是否可共存，定序后再解析一次以取得正确的段落身份），大注释部件会因此多一次 O(n) 解析开销。
+- `w:type` 相同的页眉/页脚部件若被多个节以不同 `kind` 引用，`paragraph_locations()` 报告第一次引用的 `kind`。
+- `write_as_new_docx` / `write_new_docx_file` 从模型新建最小包，会把模型里的页眉/页脚/注释段落当作普通正文段落写入新的 `word/document.xml`（新包没有这些部件）。要保留页眉页脚与注释必须用保真另存。
 - 能力检测依赖 `[Content_Types].xml` 的 `Override`：仅靠 `Default` 扩展名映射声明、或声明了 `Override` 但 ZIP 中缺少实体的部件不会被报告。
-- 批注、书签、超链接、列表、表格当前就地保留但不产生 `FidelityWarning`（保持既有行为；能力开关是新的查询入口）；只有表格级不可遍历标记、单元格段落内与页眉页脚段落内的不支持结构会产生警告。
-- 修订只检测，不提供接受/拒绝、不提供修订模式编辑。
+- 批注、书签、超链接、列表、表格当前就地保留但不产生 `FidelityWarning`（保持既有行为；能力开关是新的查询入口）；只有表格级不可遍历标记、单元格段落内、页眉页脚段落内与注释段落/注释内的不支持结构会产生警告。
+- 修订只检测，不提供接受/拒绝、不提供修订模式编辑；字段与目录只检测，不提供更新。
 - 能力列表是导入时快照，保真另存不会改写它；后续轮次扩展能力时需要重新导入或引入新的迁移语义。

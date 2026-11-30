@@ -22,8 +22,9 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use crate::capability::{Capability, CapabilityId, CapabilityState, normalize};
 use crate::document::{Document, Paragraph, next_import_id};
 use crate::fidelity::{
-    FaithfulSource, FidelityWarning, HeaderFooterReference, ParagraphTemplate, RenderedPart,
-    SourcePart, parse_faithful_document, parse_faithful_header_footer,
+    FaithfulSource, FidelityWarning, HeaderFooterReference, NoteCoexistence, NoteKind,
+    NoteReferences, ParagraphTemplate, RenderedPart, SourcePart, parse_faithful_document,
+    parse_faithful_header_footer, parse_faithful_notes, scan_note_references,
 };
 
 const CONTENT_TYPES_PART: &str = "[Content_Types].xml";
@@ -52,6 +53,14 @@ const TRANSITIONAL_FOOTER_RELATIONSHIP: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer";
 const STRICT_FOOTER_RELATIONSHIP: &str =
     "http://purl.oclc.org/ooxml/officeDocument/relationships/footer";
+const TRANSITIONAL_FOOTNOTES_RELATIONSHIP: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes";
+const STRICT_FOOTNOTES_RELATIONSHIP: &str =
+    "http://purl.oclc.org/ooxml/officeDocument/relationships/footnotes";
+const TRANSITIONAL_ENDNOTES_RELATIONSHIP: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes";
+const STRICT_ENDNOTES_RELATIONSHIP: &str =
+    "http://purl.oclc.org/ooxml/officeDocument/relationships/endnotes";
 pub(crate) const TRANSITIONAL_WORD_NAMESPACE: &str =
     "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 pub(crate) const STRICT_WORD_NAMESPACE: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
@@ -63,6 +72,7 @@ const CONTENT_TYPES_MAX_BYTES: u64 = 1024 * 1024;
 const RELATIONSHIPS_MAX_BYTES: u64 = 1024 * 1024;
 const MAIN_DOCUMENT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 const HEADER_FOOTER_MAX_BYTES: u64 = 16 * 1024 * 1024;
+const NOTES_MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// How often a unique temporary file name is tried before giving up.
 const TEMPORARY_FILE_ATTEMPTS: u32 = 64;
 
@@ -112,9 +122,10 @@ impl HeaderFooterKind {
 ///
 /// The values line up with [`ImportedDocx::document`] paragraph order: body
 /// paragraphs come first, then the paragraphs of every imported header part in
-/// reference order, then the paragraphs of every imported footer part. `part`
-/// is the package part name exactly as it is stored in the ZIP archive, for
-/// example `word/header1.xml`.
+/// reference order, then the paragraphs of every imported footer part, then the
+/// paragraphs of the imported footnotes part and finally those of the imported
+/// endnotes part. `part` is the package part name exactly as it is stored in the
+/// ZIP archive, for example `word/header1.xml` or `word/footnotes.xml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ParagraphLocation {
@@ -134,6 +145,22 @@ pub enum ParagraphLocation {
         /// Which footer of the section the part provides.
         kind: HeaderFooterKind,
     },
+    /// A paragraph of a normal footnote.
+    Footnote {
+        /// Package part name, for example `word/footnotes.xml`.
+        part: String,
+        /// The `w:id` of the `w:footnote` element the paragraph belongs to,
+        /// exactly as it is stored in the part, for example `1`.
+        id: String,
+    },
+    /// A paragraph of a normal endnote.
+    Endnote {
+        /// Package part name, for example `word/endnotes.xml`.
+        part: String,
+        /// The `w:id` of the `w:endnote` element the paragraph belongs to,
+        /// exactly as it is stored in the part, for example `2`.
+        id: String,
+    },
 }
 
 /// The role one parsed XML part plays in the editable model.
@@ -145,6 +172,10 @@ pub(crate) enum PartRole {
     Header(HeaderFooterKind),
     /// A footer part with the given kind.
     Footer(HeaderFooterKind),
+    /// A `w:footnotes` part (footnote paragraphs).
+    Footnote,
+    /// A `w:endnotes` part (endnote paragraphs).
+    Endnote,
 }
 
 /// An imported DOCX and the original package it came from.
@@ -154,11 +185,14 @@ pub(crate) enum PartRole {
 /// paragraph, in document order). Since tranche 4 it also contains the
 /// paragraphs of every header and footer part that `w:sectPr` references and
 /// that resolves to a part of the package, appended after the body in part
-/// order; [`ImportedDocx::paragraph_locations`] tells callers which paragraphs
-/// those are. The original package bytes and the mapping from each editable
-/// paragraph back to the XML part it came from are retained so
+/// order. Since tranche 5 it contains the note paragraphs of the referenced
+/// footnotes and endnotes parts as well, appended after the header and footer
+/// paragraphs; [`ImportedDocx::paragraph_locations`] tells callers which
+/// paragraphs those are. The original package bytes and the mapping from each
+/// editable paragraph back to the XML part it came from are retained so
 /// [`ImportedDocx::write_fidelity_copy`] can rewrite only changed text and copy
-/// everything else, including all table, header and footer markup, verbatim.
+/// everything else, including all table, header, footer and note markup,
+/// verbatim.
 ///
 /// The package is a snapshot held in memory, so a fidelity copy can be written
 /// over the path the document was imported from without reading the file again.
@@ -189,9 +223,10 @@ impl ImportedDocx {
     /// The slice is aligned with [`ImportedDocx::document`] paragraphs, so
     /// `paragraph_locations()[i]` describes `document().paragraphs()[i]`. Body
     /// paragraphs are [`ParagraphLocation::Body`]; every imported header or
-    /// footer paragraph names its part and header/footer kind. A header or
-    /// footer part that is referenced by several sections appears once, at the
-    /// position of its first reference.
+    /// footer paragraph names its part and header/footer kind, and every
+    /// imported note paragraph names its part and the `w:id` of the note it
+    /// belongs to. A header or footer part that is referenced by several
+    /// sections appears once, at the position of its first reference.
     #[must_use]
     pub fn paragraph_locations(&self) -> &[ParagraphLocation] {
         &self.locations
@@ -217,9 +252,10 @@ impl ImportedDocx {
     /// Returns regions that are preserved verbatim but cannot be edited.
     ///
     /// Tables and drawings are expected to be preserved; fields, tracked
-    /// revisions, equations, note references and other inline structures are
-    /// listed here so the caller can tell the user why those paragraphs are
-    /// read-only.
+    /// revisions, equations and other inline structures are listed here so the
+    /// caller can tell the user why those paragraphs are read-only. Note
+    /// references are listed only when their notes part could not be imported;
+    /// otherwise they are preserved markers inside editable paragraphs.
     #[must_use]
     pub fn warnings(&self) -> &[FidelityWarning] {
         self.faithful.warnings()
@@ -233,13 +269,16 @@ impl ImportedDocx {
     /// bookmarks, simple lists, tables, header or footer text, footnotes or
     /// endnotes, comments, tracked revisions, fields, drawings and equations —
     /// is reported once with its state and edit rule. Hyperlink text,
-    /// bookmark-adjacent text, simple list text, table cell paragraph text and
-    /// header/footer paragraph text are `Editable`; the remaining optional
-    /// structures are preserved read-only or unsupported. Header and footer
-    /// text is only `Editable` when at least one referenced part was imported;
-    /// a package that merely contains header/footer parts, or whose references
-    /// do not resolve, reports `PreservedReadOnly` and explains why in a
-    /// warning.
+    /// bookmark-adjacent text, simple list text, table cell paragraph text,
+    /// header/footer paragraph text and note paragraph text are `Editable`; the
+    /// remaining optional structures are preserved read-only or unsupported.
+    /// Header and footer text is only `Editable` when at least one referenced
+    /// part was imported; a package that merely contains header/footer parts, or
+    /// whose references do not resolve, reports `PreservedReadOnly` and explains
+    /// why in a warning. Footnotes and endnotes follow the same rule: they are
+    /// `Editable` only when at least one referenced notes part was imported, and
+    /// otherwise stay `Unsupported`, which keeps their references out of the
+    /// editable model as before.
     /// The list is ordered by [`CapabilityId`], so the same package always
     /// produces the same sequence.
     ///
@@ -276,11 +315,11 @@ impl ImportedDocx {
     ///
     /// This ignores the original package entirely. Use
     /// [`ImportedDocx::write_fidelity_copy`] to keep the original layout.
-    /// Only body paragraphs are written: paragraphs imported from header and
-    /// footer parts are not part of the new minimal package's body, because the
-    /// minimal writer creates no header or footer parts. The destination is
-    /// replaced atomically, so passing the import's source file replaces it
-    /// with the plain-text package.
+    /// Only body paragraphs are written: paragraphs imported from header, footer
+    /// and note parts are not part of the new minimal package's body, because the
+    /// minimal writer creates none of those parts. The destination is replaced
+    /// atomically, so passing the import's source file replaces it with the
+    /// plain-text package.
     pub fn write_as_new_docx(&self, destination: impl AsRef<Path>) -> Result<(), DocxError> {
         write_new_docx_file(&self.body_document(), destination)
     }
@@ -288,8 +327,8 @@ impl ImportedDocx {
     /// Returns the model paragraphs that belong to the main document body.
     ///
     /// Paragraphs appended after import have no location metadata yet; they are
-    /// body paragraphs, so they are kept. Imported header and footer paragraphs
-    /// are skipped.
+    /// body paragraphs, so they are kept. Imported header, footer and note
+    /// paragraphs are skipped.
     fn body_document(&self) -> Document {
         let mut document = Document::new();
         for (index, paragraph) in self.document.paragraphs().iter().enumerate() {
@@ -312,10 +351,10 @@ impl ImportedDocx {
     /// independent ranges, so untouched text between two edits keeps its run
     /// formatting. Structural edits are rejected.
     ///
-    /// The main document and every imported header/footer part are rewritten
-    /// independently: a part whose paragraphs did not change is raw-copied and
-    /// stays byte-identical, including its UTF-8 BOM. Content types and
-    /// relationship parts are never rewritten.
+    /// The main document and every imported header, footer and notes part are
+    /// rewritten independently: a part whose paragraphs did not change is
+    /// raw-copied and stays byte-identical, including its UTF-8 BOM. Content
+    /// types and relationship parts are never rewritten.
     ///
     /// This is also where [`ImportedDocx::capabilities`] gates the write: a
     /// structure reported as preserved read-only or unsupported never reaches
@@ -484,8 +523,8 @@ impl DocxError {
 ///
 /// The entire package is retained so it can be copied faithfully on save. Only
 /// the content-types declaration, root relationships, main document XML, the
-/// main part's relationship part and the referenced header/footer parts are
-/// parsed at import time; other parts stay compressed.
+/// main part's relationship part and the referenced header, footer, footnotes
+/// and endnotes parts are parsed at import time; other parts stay compressed.
 pub fn import_docx<R: Read + Seek>(mut reader: R) -> Result<ImportedDocx, DocxError> {
     let length = reader.seek(SeekFrom::End(0))?;
     reader.seek(SeekFrom::Start(0))?;
@@ -898,7 +937,30 @@ fn read_package(package: Vec<u8>) -> Result<(Document, FaithfulSource), DocxErro
             main_document_xml.drain(..3);
         }
         let import = next_import_id();
-        let parse = parse_faithful_document(&main_document_xml, import)?;
+
+        // The main part's relationship part is read once and shared by header,
+        // footer, footnote and endnote resolution. Note references are scanned
+        // before the main part is parsed, because a reference only stays inside
+        // an editable paragraph when its notes part will actually be imported.
+        let mut relationships = read_main_relationships(&mut archive, archive_name);
+        let mut warnings = Vec::new();
+        let note_references = scan_note_references(&main_document_xml);
+        let note_plans = plan_note_parts(
+            &mut archive,
+            archive_name,
+            &mut relationships,
+            &note_references,
+            import,
+            &mut warnings,
+        );
+        let coexistence = NoteCoexistence::new(
+            note_plans
+                .iter()
+                .any(|plan| plan.kind == NoteKind::Footnote),
+            note_plans.iter().any(|plan| plan.kind == NoteKind::Endnote),
+        );
+
+        let parse = parse_faithful_document(&main_document_xml, import, coexistence)?;
         let signature_parts = package_signature_parts(&archive);
         let package_capabilities = detect_package_capabilities(&content_types, &mut archive)?;
 
@@ -910,29 +972,45 @@ fn read_package(package: Vec<u8>) -> Result<(Document, FaithfulSource), DocxErro
             role: PartRole::Main,
         }];
         let mut paragraphs = parse.paragraphs;
-        let mut warnings = parse.warnings;
+        warnings.extend(parse.warnings);
         let mut capabilities = parse.capabilities;
         capabilities.extend(package_capabilities.into_iter().map(Capability::from_id));
 
-        let mut imported = import_header_footer_parts(
+        let mut header_footer = import_header_footer_parts(
             &mut archive,
-            archive_name,
+            &mut relationships,
             &parse.references,
             import,
             paragraphs.len(),
             &mut warnings,
             &mut capabilities,
         );
-        document.paragraphs_mut().append(&mut imported.paragraphs);
-        parts.append(&mut imported.parts);
-        paragraphs.append(&mut imported.templates);
+        let header_footer_parts = header_footer.parts.len();
+        document
+            .paragraphs_mut()
+            .append(&mut header_footer.paragraphs);
+        parts.append(&mut header_footer.parts);
+        paragraphs.append(&mut header_footer.templates);
 
-        let imported_parts = parts.len() - 1;
+        let first_note_part = parts.len();
+        let mut notes = import_note_parts(
+            note_plans,
+            import,
+            paragraphs.len(),
+            first_note_part,
+            &mut warnings,
+            &mut capabilities,
+        );
+        let note_parts = notes.parts.len();
+        document.paragraphs_mut().append(&mut notes.paragraphs);
+        parts.append(&mut notes.parts);
+        paragraphs.append(&mut notes.templates);
+
         let capability_present = capabilities
             .iter()
             .any(|capability| capability.id() == CapabilityId::HeaderFooterText);
         capabilities.retain(|capability| capability.id() != CapabilityId::HeaderFooterText);
-        if imported_parts > 0 {
+        if header_footer_parts > 0 {
             capabilities.push(Capability::with_state(
                 CapabilityId::HeaderFooterText,
                 CapabilityState::Editable,
@@ -946,6 +1024,25 @@ fn read_package(package: Vec<u8>) -> Result<(Document, FaithfulSource), DocxErro
             ));
             warnings.push(FidelityWarning::new(HEADER_FOOTER_READ_ONLY_WARNING));
         }
+
+        // Notes follow the same rule as headers and footers: the structure is
+        // only editable when at least one referenced part was imported. The
+        // read-only state is the static `Unsupported` one, so note references
+        // keep excluding their paragraph from the model in that case.
+        let notes_present = capabilities
+            .iter()
+            .any(|capability| capability.id() == CapabilityId::FootnotesEndnotes);
+        capabilities.retain(|capability| capability.id() != CapabilityId::FootnotesEndnotes);
+        if note_parts > 0 {
+            capabilities.push(Capability::with_state(
+                CapabilityId::FootnotesEndnotes,
+                CapabilityState::Editable,
+                NOTES_EDITABLE_MESSAGE,
+            ));
+        } else if notes_present {
+            capabilities.push(Capability::from_id(CapabilityId::FootnotesEndnotes));
+        }
+
         (
             document,
             parts,
@@ -983,6 +1080,95 @@ const HEADER_FOOTER_READ_ONLY_MESSAGE: &str = "header and footer parts are prese
 /// The warning that accompanies [`HEADER_FOOTER_READ_ONLY_MESSAGE`].
 const HEADER_FOOTER_READ_ONLY_WARNING: &str = "the package declares or references header or footer parts, but none of them could be imported for editing; header and footer text is preserved unchanged and is not editable";
 
+/// The capability message used when at least one referenced footnotes or
+/// endnotes part became editable.
+const NOTES_EDITABLE_MESSAGE: &str = "footnote and endnote paragraph text is editable, one model paragraph per note paragraph; note references, note ids, numbering settings and the special separator notes are preserved byte-for-byte, each referenced notes part is rewritten in place, and adding or removing notes, changing numbering or moving a reference is not supported";
+
+/// The main part's relationship part, read once per import.
+///
+/// Header, footer, footnote and endnote resolution all use the same
+/// relationships, and the "could not be read" warning is only emitted when a
+/// reference actually needs them. An import that references none of those parts
+/// therefore never mentions the relationship part.
+struct MainRelationships {
+    /// Package name of the main part, so a relationship that points at it can be
+    /// rejected.
+    main_part: String,
+    /// Package name of the relationship part, for messages.
+    part: String,
+    /// Directory of the main part, used to resolve relative targets.
+    base_directory: String,
+    relationships: Option<Vec<Relationship>>,
+    /// Why the relationship part could not be read: absent, unreadable or
+    /// malformed. `None` means the part is simply missing from the package.
+    reason: Option<String>,
+    warned: bool,
+}
+
+impl MainRelationships {
+    /// Returns the relationships, warning once if they are unavailable.
+    fn require(&mut self, warnings: &mut Vec<FidelityWarning>) -> Option<&[Relationship]> {
+        if self.relationships.is_some() {
+            return self.relationships.as_deref();
+        }
+        if !self.warned {
+            self.warned = true;
+            let message = match &self.reason {
+                Some(reason) => format!(
+                    "{reason}; header, footer, footnote and endnote text of this package is preserved unchanged and is not editable"
+                ),
+                None => format!(
+                    "the main document references header, footer, footnote or endnote parts but has no readable relationship part /{}; that text is preserved unchanged and is not editable",
+                    self.part
+                ),
+            };
+            warnings.push(FidelityWarning::new(message));
+        }
+        None
+    }
+}
+
+/// Reads and strictly parses the main part's relationship part.
+///
+/// Nothing is reported here: a package without headers, footers, footnotes or
+/// endnotes never needs the part, so the warning is deferred to
+/// [`MainRelationships::require`].
+fn read_main_relationships<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    main_part_name: &str,
+) -> MainRelationships {
+    let part = relationships_part_name(main_part_name);
+    let base_directory = part_directory(main_part_name);
+    let (relationships, reason) =
+        match read_optional_zip_part(archive, &part, RELATIONSHIPS_MAX_BYTES) {
+            Ok(Some(xml)) => match parse_relationships_part(&xml, &part) {
+                Ok(relationships) => (Some(relationships), None),
+                Err(error) => (
+                    None,
+                    Some(format!(
+                        "the main document relationship part /{part} could not be read: {}",
+                        error.with_part(&part)
+                    )),
+                ),
+            },
+            Ok(None) => (None, None),
+            Err(error) => (
+                None,
+                Some(format!(
+                    "the main document relationship part /{part} could not be read: {error}"
+                )),
+            ),
+        };
+    MainRelationships {
+        main_part: main_part_name.to_owned(),
+        part,
+        base_directory,
+        relationships,
+        reason,
+        warned: false,
+    }
+}
+
 /// The editable paragraphs and parts of the referenced header and footer parts.
 struct ImportedHeaderFooterParts {
     parts: Vec<SourcePart>,
@@ -1004,7 +1190,7 @@ struct ImportedHeaderFooterParts {
 /// read-only, while the main document stays fully editable.
 fn import_header_footer_parts<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
-    main_part_name: &str,
+    relationships: &mut MainRelationships,
     references: &[HeaderFooterReference],
     import: u64,
     first_index: usize,
@@ -1020,35 +1206,10 @@ fn import_header_footer_parts<R: Read + Seek>(
         return imported;
     }
 
-    let relationships_part = relationships_part_name(main_part_name);
-    let base_directory = part_directory(main_part_name);
-    let relationships = match read_optional_zip_part(
-        archive,
-        &relationships_part,
-        RELATIONSHIPS_MAX_BYTES,
-    ) {
-        Ok(Some(xml)) => match parse_relationships_part(&xml, &relationships_part) {
-            Ok(relationships) => Some(relationships),
-            Err(error) => {
-                warnings.push(FidelityWarning::new(format!(
-                    "the main document relationship part /{relationships_part} could not be read: {}; header and footer text of this package is preserved unchanged and is not editable",
-                    error.with_part(&relationships_part)
-                )));
-                None
-            }
-        },
-        Ok(None) => None,
-        Err(error) => {
-            warnings.push(FidelityWarning::new(format!(
-                "the main document relationship part /{relationships_part} could not be read: {error}; header and footer text of this package is preserved unchanged and is not editable"
-            )));
-            None
-        }
-    };
-    let Some(relationships) = relationships else {
-        warnings.push(FidelityWarning::new(format!(
-            "the main document references header or footer parts but has no readable relationship part /{relationships_part}; header and footer text is preserved unchanged and is not editable"
-        )));
+    let relationships_part = relationships.part.clone();
+    let base_directory = relationships.base_directory.clone();
+    let main_part_name = relationships.main_part.clone();
+    let Some(resolved) = relationships.require(warnings) else {
         return imported;
     };
 
@@ -1064,7 +1225,7 @@ fn import_header_footer_parts<R: Read + Seek>(
         } else {
             "footer"
         };
-        let Some(relationship) = relationships
+        let Some(relationship) = resolved
             .iter()
             .find(|relationship| relationship.id == reference.id)
         else {
@@ -1159,6 +1320,185 @@ fn import_header_footer_parts<R: Read + Seek>(
     imported
 }
 
+/// One notes part that will be imported for editing.
+///
+/// The part is resolved, read and validated before the main document is parsed,
+/// because a `w:footnoteReference`/`w:endnoteReference` only stays inside an
+/// editable paragraph when its notes part is imported.
+struct PlannedNotePart {
+    kind: NoteKind,
+    /// Package part name, for example `word/footnotes.xml`.
+    name: String,
+    /// Part XML without a UTF-8 BOM.
+    xml: Vec<u8>,
+    bom: bool,
+}
+
+/// Resolves the footnotes and endnotes parts the main document references.
+///
+/// A part is only planned when the main document actually references at least
+/// one note of that kind: a declared but unreferenced notes part never inflates
+/// the model. Resolution follows the same rules as headers and footers (internal
+/// target, package-internal path, parsed by the shared parser) and never fails
+/// the import: every problem is a warning that leaves the notes part read-only,
+/// so note references keep excluding their paragraphs exactly as before.
+fn plan_note_parts<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    main_part_name: &str,
+    relationships: &mut MainRelationships,
+    references: &NoteReferences,
+    import: u64,
+    warnings: &mut Vec<FidelityWarning>,
+) -> Vec<PlannedNotePart> {
+    let mut plans = Vec::new();
+    if references.is_empty() {
+        return plans;
+    }
+    let relationships_part = relationships.part.clone();
+    let base_directory = relationships.base_directory.clone();
+    for kind in [NoteKind::Footnote, NoteKind::Endnote] {
+        if !references.referenced(kind) {
+            continue;
+        }
+        let label = kind.label();
+        let plural = kind.plural();
+        let Some(resolved) = relationships.require(warnings) else {
+            continue;
+        };
+        let Some(relationship) = resolved
+            .iter()
+            .find(|relationship| relationship.matches_note(kind))
+        else {
+            warnings.push(FidelityWarning::new(format!(
+                "the main document references {plural} but /{relationships_part} has no {plural} relationship; {label} text is preserved unchanged and is not editable"
+            )));
+            continue;
+        };
+        if relationship.external {
+            warnings.push(FidelityWarning::new(format!(
+                "the {label} relationship {} points at the external target {:?}, which is not supported; {label} text is preserved unchanged and is not editable",
+                relationship.id, relationship.target
+            )));
+            continue;
+        }
+        let target = match resolve_relationship_target(
+            &base_directory,
+            &relationship.target,
+            &relationships_part,
+        ) {
+            Ok(target) => target,
+            Err(error) => {
+                warnings.push(FidelityWarning::new(format!(
+                    "the {label} relationship {} could not be resolved: {error}; {label} text is preserved unchanged and is not editable",
+                    relationship.id
+                )));
+                continue;
+            }
+        };
+        if target == main_part_name {
+            warnings.push(FidelityWarning::new(format!(
+                "the {label} relationship {} points at the main document part /{target}; {label} text is preserved unchanged and is not editable",
+                relationship.id
+            )));
+            continue;
+        }
+        let mut xml = match read_zip_part(archive, &target, NOTES_MAX_BYTES) {
+            Ok(xml) => xml,
+            Err(error) => {
+                warnings.push(FidelityWarning::new(format!(
+                    "{label} part /{target} is not usable ({error}); it is preserved unchanged and is not editable"
+                )));
+                continue;
+            }
+        };
+        let bom = xml.starts_with(&[0xEF, 0xBB, 0xBF]);
+        if bom {
+            xml.drain(..3);
+        }
+        // Probe the part before the main document is parsed: a part that cannot
+        // be imported must not keep its note references editable. The result is
+        // discarded because the paragraph identities depend on the parts that
+        // come before it; the part is parsed again at its final position.
+        if let Err(error) = parse_faithful_notes(&xml, import, 0, 0, kind) {
+            warnings.push(FidelityWarning::new(format!(
+                "{label} part /{target} could not be imported: {}; it is preserved unchanged and is not editable",
+                error.with_part(&target)
+            )));
+            continue;
+        }
+        plans.push(PlannedNotePart {
+            kind,
+            name: target,
+            xml,
+            bom,
+        });
+    }
+    plans
+}
+
+/// The editable paragraphs and parts of the imported footnotes and endnotes
+/// parts.
+struct ImportedNoteParts {
+    parts: Vec<SourcePart>,
+    paragraphs: Vec<Paragraph>,
+    templates: Vec<ParagraphTemplate>,
+}
+
+/// Imports the planned notes parts in footnotes-then-endnotes order.
+///
+/// The paragraphs are appended after every body, header and footer paragraph, so
+/// model order stays deterministic: body, header/footer parts in reference
+/// order, then the footnotes part, then the endnotes part. Each part keeps its
+/// own byte mapping, so a save rewrites only the notes part that changed.
+fn import_note_parts(
+    plans: Vec<PlannedNotePart>,
+    import: u64,
+    first_index: usize,
+    first_part: usize,
+    warnings: &mut Vec<FidelityWarning>,
+    capabilities: &mut Vec<Capability>,
+) -> ImportedNoteParts {
+    let mut imported = ImportedNoteParts {
+        parts: Vec::new(),
+        paragraphs: Vec::new(),
+        templates: Vec::new(),
+    };
+    let mut next_index = first_index;
+    for plan in plans {
+        let part = first_part + imported.parts.len();
+        let label = plan.kind.label();
+        let role = match plan.kind {
+            NoteKind::Footnote => PartRole::Footnote,
+            NoteKind::Endnote => PartRole::Endnote,
+        };
+        match parse_faithful_notes(&plan.xml, import, next_index, part, plan.kind) {
+            Ok(parse) => {
+                next_index += parse.paragraphs.len();
+                imported
+                    .paragraphs
+                    .extend(parse.document.paragraphs().iter().cloned());
+                imported.templates.extend(parse.paragraphs);
+                warnings.extend(parse.warnings);
+                capabilities.extend(parse.capabilities);
+                imported.parts.push(SourcePart {
+                    name: plan.name,
+                    xml: plan.xml,
+                    bom: plan.bom,
+                    role,
+                });
+            }
+            Err(error) => {
+                warnings.push(FidelityWarning::new(format!(
+                    "{label} part /{} could not be imported: {}; it is preserved unchanged and is not editable",
+                    plan.name,
+                    error.with_part(&plan.name)
+                )));
+            }
+        }
+    }
+    imported
+}
+
 /// One parsed `Relationship` element of a relationship part.
 #[derive(Debug, Clone)]
 struct Relationship {
@@ -1178,12 +1518,30 @@ impl Relationship {
         };
         expected.contains(&self.relationship_type.as_str())
     }
+
+    /// Returns `true` when this relationship can provide a footnotes or
+    /// endnotes part.
+    fn matches_note(&self, kind: NoteKind) -> bool {
+        let expected: &[&str] = match kind {
+            NoteKind::Footnote => &FOOTNOTES_RELATIONSHIP_TYPES,
+            NoteKind::Endnote => &ENDNOTES_RELATIONSHIP_TYPES,
+        };
+        expected.contains(&self.relationship_type.as_str())
+    }
 }
 
 const HEADER_RELATIONSHIP_TYPES: [&str; 2] =
     [TRANSITIONAL_HEADER_RELATIONSHIP, STRICT_HEADER_RELATIONSHIP];
 const FOOTER_RELATIONSHIP_TYPES: [&str; 2] =
     [TRANSITIONAL_FOOTER_RELATIONSHIP, STRICT_FOOTER_RELATIONSHIP];
+const FOOTNOTES_RELATIONSHIP_TYPES: [&str; 2] = [
+    TRANSITIONAL_FOOTNOTES_RELATIONSHIP,
+    STRICT_FOOTNOTES_RELATIONSHIP,
+];
+const ENDNOTES_RELATIONSHIP_TYPES: [&str; 2] = [
+    TRANSITIONAL_ENDNOTES_RELATIONSHIP,
+    STRICT_ENDNOTES_RELATIONSHIP,
+];
 
 /// Returns the relationship part name that belongs to `part_name`.
 ///
