@@ -2540,8 +2540,9 @@ fn part_relationships_path(main_part: &str) -> String {
 }
 
 /// Builds a package whose main part relationships declare `relationships`
-/// (`(id, "header" | "footer", target)`) and whose content types and archive
-/// contain `parts` (`(part name, content type, contents)`).
+/// (`(id, kind, target)`, where `kind` is `"header"`, `"footer"`, `"footnotes"`
+/// or `"endnotes"`) and whose content types and archive contain `parts`
+/// (`(part name, content type, contents)`).
 fn build_header_footer_package(
     main_part: &str,
     main_document: &str,
@@ -2568,6 +2569,8 @@ fn build_header_footer_package(
         let relationship_type = match *kind {
             "header" => HEADER_RELATIONSHIP_TYPE,
             "footer" => FOOTER_RELATIONSHIP_TYPE,
+            "footnotes" => FOOTNOTES_RELATIONSHIP_TYPE,
+            "endnotes" => ENDNOTES_RELATIONSHIP_TYPE,
             other => panic!("unknown relationship kind {other}"),
         };
         main_relationships.push_str(&format!(
@@ -2645,6 +2648,8 @@ fn paragraph_location_fragments(imported: &ImportedDocx) -> Vec<String> {
             ParagraphLocation::Body => "body".to_owned(),
             ParagraphLocation::Header { part, kind } => format!("header {part} {kind:?}"),
             ParagraphLocation::Footer { part, kind } => format!("footer {part} {kind:?}"),
+            ParagraphLocation::Footnote { part, id } => format!("footnote {part} {id}"),
+            ParagraphLocation::Endnote { part, id } => format!("endnote {part} {id}"),
             _ => "unknown".to_owned(),
         })
         .collect()
@@ -3485,6 +3490,990 @@ fn writing_a_header_footer_import_as_new_docx_keeps_only_body_paragraphs() {
         paragraph_texts(reopened.document()),
         ["body text"],
         "header and footer paragraphs must not leak into the new body"
+    );
+    assert!(
+        reopened
+            .paragraph_locations()
+            .iter()
+            .all(|location| matches!(location, ParagraphLocation::Body))
+    );
+}
+
+// --- Workflow G, tranche 5: footnote and endnote text ---
+
+const FOOTNOTES_RELATIONSHIP_TYPE: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes";
+const ENDNOTES_RELATIONSHIP_TYPE: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes";
+
+/// A main document with a body and no header or footer references.
+fn notes_main_document(body: &str) -> String {
+    header_footer_main_document(body, "")
+}
+
+fn footnotes_xml(notes: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:footnotes xmlns:w="{W_NS}" xmlns:r="{R_NS}">{notes}</w:footnotes>"#
+    )
+}
+
+fn endnotes_xml(notes: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:endnotes xmlns:w="{W_NS}" xmlns:r="{R_NS}">{notes}</w:endnotes>"#
+    )
+}
+
+/// Builds a package whose main part relationships and content types cover
+/// header, footer, footnote and endnote parts.
+fn build_notes_package(
+    main_document: &str,
+    relationships: &[(&str, &str, &str)],
+    parts: &[(&str, &str, &[u8])],
+) -> Vec<u8> {
+    build_header_footer_package("word/document.xml", main_document, relationships, parts)
+}
+
+/// The separator and continuation-separator notes Word writes into every notes
+/// part. `element` is `footnote` or `endnote`.
+fn standard_special_notes(element: &str) -> String {
+    format!(
+        concat!(
+            r#"<w:{element} w:type="separator" w:id="-1"><w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:separator/></w:r></w:p></w:{element}>"#,
+            r#"<w:{element} w:type="continuationSeparator" w:id="0"><w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:continuationSeparator/></w:r></w:p></w:{element}>"#,
+        ),
+        element = element
+    )
+}
+
+/// One normal note with the reference mark, a paragraph style and one run.
+fn note_element(element: &str, id: &str, text: &str) -> String {
+    let mark = if element == "footnote" {
+        "footnoteRef"
+    } else {
+        "endnoteRef"
+    };
+    format!(
+        r#"<w:{element} w:id="{id}"><w:p><w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:{mark}/></w:r><w:r><w:t>{text}</w:t></w:r></w:p></w:{element}>"#,
+        element = element,
+        id = id,
+        mark = mark,
+        text = text
+    )
+}
+
+/// A body paragraph whose last run carries a note reference.
+fn body_with_note_reference(text: &str, reference: &str, id: &str) -> String {
+    format!(
+        r#"<w:p><w:r><w:t>{text}</w:t></w:r><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:{reference} w:id="{id}"/></w:r></w:p>"#
+    )
+}
+
+#[test]
+fn footnote_text_is_editable_and_only_the_footnotes_part_changes() {
+    let main = header_footer_main_document(
+        &body_with_note_reference("body text", "footnoteReference", "1"),
+        concat!(
+            r#"<w:headerReference w:type="default" r:id="rId3"/>"#,
+            r#"<w:footerReference w:type="default" r:id="rId5"/>"#,
+        ),
+    );
+    let header = header_xml(&simple_paragraph("header text"));
+    let footer = footer_xml(&simple_paragraph("footer text"));
+    let footnotes = footnotes_xml(&format!(
+        "{}{}",
+        standard_special_notes("footnote"),
+        note_element("footnote", "1", "first note")
+    ));
+    let source_package = build_notes_package(
+        &main,
+        &[
+            ("rId3", "header", "header1.xml"),
+            ("rId4", "footnotes", "footnotes.xml"),
+            ("rId5", "footer", "footer1.xml"),
+        ],
+        &[
+            ("word/header1.xml", HEADER_CONTENT_TYPE, header.as_bytes()),
+            (
+                "word/footnotes.xml",
+                FOOTNOTES_CONTENT_TYPE,
+                footnotes.as_bytes(),
+            ),
+            ("word/footer1.xml", FOOTER_CONTENT_TYPE, footer.as_bytes()),
+        ],
+    );
+    let source_entries = read_entries(&source_package);
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["body text", "header text", "footer text", "first note"],
+        "the note paragraph follows the body, header and footer paragraphs"
+    );
+    assert_eq!(
+        paragraph_location_fragments(&imported),
+        [
+            "body",
+            "header word/header1.xml Default",
+            "footer word/footer1.xml Default",
+            "footnote word/footnotes.xml 1"
+        ]
+    );
+    assert!(
+        imported.warnings().is_empty(),
+        "{}",
+        warnings_text(&imported)
+    );
+    let capability = capability_of(&imported, CapabilityId::FootnotesEndnotes);
+    assert_eq!(capability.state(), CapabilityState::Editable);
+    assert!(
+        capability
+            .message()
+            .contains("footnote and endnote paragraph text is editable"),
+        "{}",
+        capability.message()
+    );
+    for fragment in [
+        "preserved byte-for-byte",
+        "separator notes",
+        "not supported",
+        "adding or removing notes",
+    ] {
+        assert!(
+            capability.message().contains(fragment),
+            "{fragment} missing from {}",
+            capability.message()
+        );
+    }
+
+    let mut editor = Editor::new(imported.document().clone());
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(3, 0), TextPosition::new(3, 10)),
+            "FIRST NOTE",
+        )
+        .unwrap();
+    imported.replace_document(editor.into_document());
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_expected_part_changes(
+        &source_package,
+        &output_package,
+        &[(
+            "word/footnotes.xml",
+            &[("<w:t>first note</w:t>", "<w:t>FIRST NOTE</w:t>")],
+        )],
+    );
+
+    let output_entries = read_entries(&output_package);
+    for name in [
+        "word/document.xml",
+        "word/header1.xml",
+        "word/footer1.xml",
+        "word/_rels/document.xml.rels",
+        "[Content_Types].xml",
+    ] {
+        assert_eq!(
+            sha256_hex(entry(&output_entries, name)),
+            sha256_hex(entry(&source_entries, name)),
+            "part {name} changed during a footnote-only edit"
+        );
+    }
+    let output_footnotes = String::from_utf8(entry(&output_entries, "word/footnotes.xml").to_vec())
+        .expect("the footnotes part is UTF-8");
+    assert!(
+        output_footnotes.contains(&standard_special_notes("footnote")),
+        "the separator notes were rewritten: {output_footnotes}"
+    );
+    assert!(
+        output_footnotes.contains(
+            r#"<w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteRef/></w:r><w:r><w:t>FIRST NOTE</w:t>"#
+        ),
+        "the note paragraph lost its pPr, rPr or reference mark: {output_footnotes}"
+    );
+
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["body text", "header text", "footer text", "FIRST NOTE"]
+    );
+    assert_eq!(
+        capability_of(&reopened, CapabilityId::FootnotesEndnotes).state(),
+        CapabilityState::Editable
+    );
+}
+
+#[test]
+fn endnote_text_is_editable_and_only_the_endnotes_part_changes() {
+    let main = notes_main_document(&body_with_note_reference(
+        "endnote body",
+        "endnoteReference",
+        "1",
+    ));
+    let endnotes = endnotes_xml(&format!(
+        "{}{}",
+        standard_special_notes("endnote"),
+        note_element("endnote", "1", "endnote text")
+    ));
+    let source_package = build_notes_package(
+        &main,
+        &[("rId5", "endnotes", "endnotes.xml")],
+        &[(
+            "word/endnotes.xml",
+            ENDNOTES_CONTENT_TYPE,
+            endnotes.as_bytes(),
+        )],
+    );
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["endnote body", "endnote text"]
+    );
+    assert_eq!(
+        paragraph_location_fragments(&imported),
+        ["body", "endnote word/endnotes.xml 1"]
+    );
+    assert_eq!(
+        capability_of(&imported, CapabilityId::FootnotesEndnotes).state(),
+        CapabilityState::Editable
+    );
+
+    imported.document_mut().paragraphs_mut()[1].push_text(" edited");
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_expected_part_changes(
+        &source_package,
+        &output_package,
+        &[(
+            "word/endnotes.xml",
+            &[("<w:t>endnote text</w:t>", "<w:t>endnote text edited</w:t>")],
+        )],
+    );
+    assert!(
+        String::from_utf8(entry(&read_entries(&output_package), "word/endnotes.xml").to_vec())
+            .unwrap()
+            .contains(r#"<w:endnoteRef/>"#),
+        "the endnote reference mark was rewritten"
+    );
+
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["endnote body", "endnote text edited"]
+    );
+}
+
+#[test]
+fn two_notes_in_one_part_can_be_edited_in_one_save() {
+    let body = format!(
+        "{}{}",
+        body_with_note_reference("first body", "footnoteReference", "1"),
+        body_with_note_reference("second body", "footnoteReference", "2")
+    );
+    let main = notes_main_document(&body);
+    let footnotes = footnotes_xml(&format!(
+        "{}{}{}",
+        standard_special_notes("footnote"),
+        note_element("footnote", "1", "one"),
+        note_element("footnote", "2", "two")
+    ));
+    let source_package = build_notes_package(
+        &main,
+        &[("rId4", "footnotes", "footnotes.xml")],
+        &[(
+            "word/footnotes.xml",
+            FOOTNOTES_CONTENT_TYPE,
+            footnotes.as_bytes(),
+        )],
+    );
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["first body", "second body", "one", "two"],
+        "both notes contribute their paragraphs in note order"
+    );
+    assert_eq!(
+        paragraph_location_fragments(&imported),
+        [
+            "body",
+            "body",
+            "footnote word/footnotes.xml 1",
+            "footnote word/footnotes.xml 2"
+        ]
+    );
+
+    imported.document_mut().paragraphs_mut()[2].push_text(" edited");
+    imported.document_mut().paragraphs_mut()[3].push_text(" edited too");
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    assert_expected_part_changes(
+        &source_package,
+        &output.into_inner(),
+        &[(
+            "word/footnotes.xml",
+            &[
+                ("<w:t>one</w:t>", "<w:t>one edited</w:t>"),
+                ("<w:t>two</w:t>", "<w:t>two edited too</w:t>"),
+            ],
+        )],
+    );
+}
+
+#[test]
+fn separator_notes_stay_out_of_the_model_and_keep_their_bytes() {
+    let main = notes_main_document(&body_with_note_reference(
+        "body text",
+        "footnoteReference",
+        "1",
+    ));
+    // Pretty-printed like a Word part, with whitespace between the notes.
+    let footnotes = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:footnotes xmlns:w=\"{W_NS}\" xmlns:r=\"{R_NS}\">\n  {}\n  {}\n</w:footnotes>",
+        standard_special_notes("footnote"),
+        note_element("footnote", "1", "note text")
+    );
+    let source_package = build_notes_package(
+        &main,
+        &[("rId4", "footnotes", "footnotes.xml")],
+        &[(
+            "word/footnotes.xml",
+            FOOTNOTES_CONTENT_TYPE,
+            footnotes.as_bytes(),
+        )],
+    );
+
+    let imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["body text", "note text"],
+        "the separator notes are numbering furniture, not model paragraphs"
+    );
+    assert!(
+        imported.warnings().is_empty(),
+        "separator notes are expected and need no warning: {}",
+        warnings_text(&imported)
+    );
+    assert_unchanged_save_keeps_every_part(&source_package);
+}
+
+#[test]
+fn a_body_note_reference_stays_editable_and_keeps_the_reference_bytes() {
+    let reference = concat!(
+        r#"<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/><w:vertAlign w:val="superscript"/></w:rPr>"#,
+        r#"<w:footnoteReference w:customMarkFollows="1" w:id="1"/></w:r>"#,
+    );
+    let main = notes_main_document(&format!(
+        r#"<w:p><w:r><w:t>body text</w:t></w:r>{reference}</w:p>"#
+    ));
+    let footnotes = footnotes_xml(&format!(
+        "{}{}",
+        standard_special_notes("footnote"),
+        note_element("footnote", "1", "note text")
+    ));
+    let source_package = build_notes_package(
+        &main,
+        &[("rId4", "footnotes", "footnotes.xml")],
+        &[(
+            "word/footnotes.xml",
+            FOOTNOTES_CONTENT_TYPE,
+            footnotes.as_bytes(),
+        )],
+    );
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["body text", "note text"],
+        "a note reference no longer keeps its paragraph out of the model"
+    );
+    assert!(
+        !warnings_text(&imported).contains("note reference"),
+        "{}",
+        warnings_text(&imported)
+    );
+
+    let mut editor = Editor::new(imported.document().clone());
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(0, 0), TextPosition::new(0, 9)),
+            "BODY TEXT",
+        )
+        .unwrap();
+    imported.replace_document(editor.into_document());
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_expected_part_changes(
+        &source_package,
+        &output_package,
+        &[(
+            "word/document.xml",
+            &[("<w:t>body text</w:t>", "<w:t>BODY TEXT</w:t>")],
+        )],
+    );
+    let output_main =
+        String::from_utf8(entry(&read_entries(&output_package), "word/document.xml").to_vec())
+            .unwrap();
+    assert!(
+        output_main.contains(reference),
+        "the note reference bytes changed: {output_main}"
+    );
+}
+
+#[test]
+fn a_note_paragraph_with_a_field_stays_read_only_next_to_an_editable_sibling() {
+    let main = notes_main_document(&body_with_note_reference(
+        "body text",
+        "footnoteReference",
+        "1",
+    ));
+    let field_note = concat!(
+        r#"<w:footnote w:id="1"><w:p><w:r><w:t>Page </w:t></w:r>"#,
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#,
+        r#"<w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>"#,
+        r#"<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t>sibling note text</w:t></w:r></w:p></w:footnote>"#,
+    );
+    let footnotes = footnotes_xml(&format!(
+        "{}{}",
+        standard_special_notes("footnote"),
+        field_note
+    ));
+    let source_package = build_notes_package(
+        &main,
+        &[("rId4", "footnotes", "footnotes.xml")],
+        &[(
+            "word/footnotes.xml",
+            FOOTNOTES_CONTENT_TYPE,
+            footnotes.as_bytes(),
+        )],
+    );
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["body text", "sibling note text"],
+        "the field paragraph stays out of the model, its sibling does not"
+    );
+    let warnings = warnings_text(&imported);
+    assert!(
+        warnings.contains("footnote paragraph 1 contains a field (<w:fldChar>)"),
+        "{warnings}"
+    );
+    assert_eq!(
+        capability_of(&imported, CapabilityId::FootnotesEndnotes).state(),
+        CapabilityState::Editable,
+        "the rest of the footnotes part stays editable"
+    );
+
+    imported.document_mut().paragraphs_mut()[1].push_text(" edited");
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_expected_part_changes(
+        &source_package,
+        &output_package,
+        &[(
+            "word/footnotes.xml",
+            &[(
+                "<w:t>sibling note text</w:t>",
+                "<w:t>sibling note text edited</w:t>",
+            )],
+        )],
+    );
+    let output_footnotes =
+        String::from_utf8(entry(&read_entries(&output_package), "word/footnotes.xml").to_vec())
+            .unwrap();
+    assert!(
+        output_footnotes.contains(r#"<w:instrText xml:space="preserve"> PAGE </w:instrText>"#),
+        "the field instruction was rewritten: {output_footnotes}"
+    );
+}
+
+#[test]
+fn a_note_with_a_content_control_is_preserved_whole_and_warned() {
+    let main = notes_main_document(&format!(
+        "{}{}",
+        body_with_note_reference("first body", "footnoteReference", "1"),
+        body_with_note_reference("second body", "footnoteReference", "2")
+    ));
+    let control_note = concat!(
+        r#"<w:footnote w:id="1"><w:sdt><w:sdtContent>"#,
+        r#"<w:p><w:r><w:t>wrapped note text</w:t></w:r></w:p>"#,
+        r#"</w:sdtContent></w:sdt></w:footnote>"#,
+    );
+    let footnotes = footnotes_xml(&format!(
+        "{}{}{}",
+        standard_special_notes("footnote"),
+        control_note,
+        note_element("footnote", "2", "second note")
+    ));
+    let source_package = build_notes_package(
+        &main,
+        &[("rId4", "footnotes", "footnotes.xml")],
+        &[(
+            "word/footnotes.xml",
+            FOOTNOTES_CONTENT_TYPE,
+            footnotes.as_bytes(),
+        )],
+    );
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["first body", "second body", "second note"],
+        "a note that cannot be traversed is preserved whole"
+    );
+    let warnings = warnings_text(&imported);
+    assert!(
+        warnings.contains("footnote 1 contains a content control (<w:sdt>)")
+            && warnings.contains("the whole footnote is preserved"),
+        "{warnings}"
+    );
+
+    imported.document_mut().paragraphs_mut()[2].push_text(" edited");
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    assert_expected_part_changes(
+        &source_package,
+        &output.into_inner(),
+        &[(
+            "word/footnotes.xml",
+            &[("<w:t>second note</w:t>", "<w:t>second note edited</w:t>")],
+        )],
+    );
+}
+
+#[test]
+fn a_missing_notes_part_keeps_note_references_unsupported() {
+    let main = notes_main_document(&format!(
+        "{}{}",
+        simple_paragraph("plain body"),
+        body_with_note_reference("note body", "footnoteReference", "1")
+    ));
+    // The relationship is declared, but the archive has no footnotes part.
+    let source_package = build_notes_package(&main, &[("rId4", "footnotes", "footnotes.xml")], &[]);
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["plain body"],
+        "without the notes part a reference keeps its paragraph read-only"
+    );
+    let warnings = warnings_text(&imported);
+    assert!(
+        warnings.contains("footnote part /word/footnotes.xml is not usable"),
+        "{warnings}"
+    );
+    assert!(
+        warnings.contains("contains a note reference (<w:footnoteReference>)"),
+        "{warnings}"
+    );
+    let capability = capability_of(&imported, CapabilityId::FootnotesEndnotes);
+    assert_eq!(capability.state(), CapabilityState::Unsupported);
+    assert!(
+        capability.message().contains("not editable"),
+        "{}",
+        capability.message()
+    );
+
+    imported.document_mut().paragraphs_mut()[0].push_text(" edited");
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    assert_expected_part_changes(
+        &source_package,
+        &output.into_inner(),
+        &[(
+            "word/document.xml",
+            &[("<w:t>plain body</w:t>", "<w:t>plain body edited</w:t>")],
+        )],
+    );
+}
+
+#[test]
+fn a_note_reference_without_a_relationship_keeps_the_model_read_only() {
+    let main = notes_main_document(&body_with_note_reference(
+        "note body",
+        "footnoteReference",
+        "1",
+    ));
+    // The notes part is declared and present, but no relationship points at it.
+    let footnotes = footnotes_xml(&note_element("footnote", "1", "note text"));
+    let source_package = build_notes_package(
+        &main,
+        &[],
+        &[(
+            "word/footnotes.xml",
+            FOOTNOTES_CONTENT_TYPE,
+            footnotes.as_bytes(),
+        )],
+    );
+
+    let imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        Vec::<String>::new(),
+        "without a resolvable notes part the reference paragraph stays read-only"
+    );
+    let warnings = warnings_text(&imported);
+    assert!(
+        warnings.contains("has no footnotes relationship"),
+        "{warnings}"
+    );
+    assert_eq!(
+        capability_of(&imported, CapabilityId::FootnotesEndnotes).state(),
+        CapabilityState::Unsupported
+    );
+    assert_unchanged_save_keeps_every_part(&source_package);
+}
+
+#[test]
+fn paragraph_locations_label_footnote_and_endnote_paragraphs() {
+    let main = header_footer_main_document(
+        &format!(
+            "{}{}{}",
+            simple_paragraph("body one"),
+            body_with_note_reference("body two", "footnoteReference", "1"),
+            body_with_note_reference("body three", "endnoteReference", "7")
+        ),
+        r#"<w:headerReference w:type="default" r:id="rId3"/>"#,
+    );
+    let header = header_xml(&simple_paragraph("header text"));
+    let footnotes = footnotes_xml(&format!(
+        "{}{}{}",
+        standard_special_notes("footnote"),
+        note_element("footnote", "1", "first note"),
+        note_element("footnote", "2", "second note")
+    ));
+    let endnotes = endnotes_xml(&format!(
+        "{}{}",
+        standard_special_notes("endnote"),
+        note_element("endnote", "7", "an endnote")
+    ));
+    let source_package = build_notes_package(
+        &main,
+        &[
+            ("rId3", "header", "header1.xml"),
+            ("rId4", "footnotes", "footnotes.xml"),
+            ("rId5", "endnotes", "endnotes.xml"),
+        ],
+        &[
+            ("word/header1.xml", HEADER_CONTENT_TYPE, header.as_bytes()),
+            (
+                "word/footnotes.xml",
+                FOOTNOTES_CONTENT_TYPE,
+                footnotes.as_bytes(),
+            ),
+            (
+                "word/endnotes.xml",
+                ENDNOTES_CONTENT_TYPE,
+                endnotes.as_bytes(),
+            ),
+        ],
+    );
+
+    let imported = import_docx(Cursor::new(source_package)).unwrap();
+    assert_eq!(
+        imported.paragraph_locations().len(),
+        imported.document().paragraphs().len(),
+        "paragraph locations are aligned with the model"
+    );
+    assert_eq!(
+        paragraph_location_fragments(&imported),
+        [
+            "body",
+            "body",
+            "body",
+            "header word/header1.xml Default",
+            "footnote word/footnotes.xml 1",
+            "footnote word/footnotes.xml 2",
+            "endnote word/endnotes.xml 7",
+        ]
+    );
+    assert!(matches!(
+        &imported.paragraph_locations()[4],
+        ParagraphLocation::Footnote { part, id } if part == "word/footnotes.xml" && id == "1"
+    ));
+    assert!(matches!(
+        &imported.paragraph_locations()[6],
+        ParagraphLocation::Endnote { part, id } if part == "word/endnotes.xml" && id == "7"
+    ));
+}
+
+#[test]
+fn undo_and_redo_inside_a_footnote_paragraph_save_the_correct_text() {
+    let main = notes_main_document(&body_with_note_reference(
+        "body text",
+        "footnoteReference",
+        "1",
+    ));
+    let footnotes = footnotes_xml(&format!(
+        "{}{}",
+        standard_special_notes("footnote"),
+        note_element("footnote", "1", "note first")
+    ));
+    let source_package = build_notes_package(
+        &main,
+        &[("rId4", "footnotes", "footnotes.xml")],
+        &[(
+            "word/footnotes.xml",
+            FOOTNOTES_CONTENT_TYPE,
+            footnotes.as_bytes(),
+        )],
+    );
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    let mut editor = Editor::new(imported.document().clone());
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(1, 0), TextPosition::new(1, 10)),
+            "NOTE FIRST",
+        )
+        .unwrap();
+    editor.undo().expect("the footnote edit is undoable");
+    assert_eq!(
+        paragraph_texts(editor.document())[1],
+        "note first",
+        "undo restores the original note text"
+    );
+    editor.redo().expect("the footnote edit is redoable");
+    assert_eq!(paragraph_texts(editor.document())[1], "NOTE FIRST");
+    imported.replace_document(editor.into_document());
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_expected_part_changes(
+        &source_package,
+        &output_package,
+        &[(
+            "word/footnotes.xml",
+            &[("<w:t>note first</w:t>", "<w:t>NOTE FIRST</w:t>")],
+        )],
+    );
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["body text", "NOTE FIRST"]
+    );
+}
+
+#[test]
+fn adding_a_footnote_paragraph_is_rejected_with_unsupported_fidelity_edit() {
+    let directory = tempfile::tempdir().unwrap();
+    let output_path = directory.path().join("rejected-footnote.docx");
+    let main = notes_main_document(&body_with_note_reference(
+        "body text",
+        "footnoteReference",
+        "1",
+    ));
+    let footnotes = footnotes_xml(&format!(
+        "{}{}",
+        standard_special_notes("footnote"),
+        note_element("footnote", "1", "note text")
+    ));
+    let source_package = build_notes_package(
+        &main,
+        &[("rId4", "footnotes", "footnotes.xml")],
+        &[(
+            "word/footnotes.xml",
+            FOOTNOTES_CONTENT_TYPE,
+            footnotes.as_bytes(),
+        )],
+    );
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(imported.document().paragraphs().len(), 2);
+
+    imported.document_mut().push_empty_paragraph();
+    let error = imported.write_fidelity_copy_file(&output_path).unwrap_err();
+    assert!(
+        matches!(error, DocxError::UnsupportedFidelityEdit(_)),
+        "{error:?}"
+    );
+    assert!(!output_path.exists());
+
+    // Removing a note paragraph is rejected by the same paragraph-count check.
+    let mut imported = import_docx(Cursor::new(source_package)).unwrap();
+    imported.document_mut().paragraphs_mut().pop();
+    let error = imported
+        .write_fidelity_copy(&mut Cursor::new(Vec::new()))
+        .unwrap_err();
+    assert!(
+        matches!(error, DocxError::UnsupportedFidelityEdit(_)),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_table_inside_a_footnote_is_editable_and_keeps_the_table_bytes() {
+    let main = notes_main_document(&body_with_note_reference(
+        "body text",
+        "footnoteReference",
+        "1",
+    ));
+    let table_note = concat!(
+        r#"<w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t>note text</w:t></w:r></w:p>"#,
+        r#"<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/></w:tblPr>"#,
+        r#"<w:tblGrid><w:gridCol w:w="4680"/></w:tblGrid>"#,
+        r#"<w:tr><w:tc><w:p><w:r><w:t>note cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:footnote>"#,
+    );
+    let footnotes = footnotes_xml(&format!(
+        "{}{}",
+        standard_special_notes("footnote"),
+        table_note
+    ));
+    let source_package = build_notes_package(
+        &main,
+        &[("rId4", "footnotes", "footnotes.xml")],
+        &[(
+            "word/footnotes.xml",
+            FOOTNOTES_CONTENT_TYPE,
+            footnotes.as_bytes(),
+        )],
+    );
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["body text", "note text", "note cell"],
+        "a table inside a note follows the shared table rules"
+    );
+
+    imported.document_mut().paragraphs_mut()[2].push_text(" edited");
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_expected_part_changes(
+        &source_package,
+        &output_package,
+        &[(
+            "word/footnotes.xml",
+            &[("<w:t>note cell</w:t>", "<w:t>note cell edited</w:t>")],
+        )],
+    );
+    let output_footnotes =
+        String::from_utf8(entry(&read_entries(&output_package), "word/footnotes.xml").to_vec())
+            .unwrap();
+    for fragment in [
+        r#"<w:tblStyle w:val="TableGrid"/>"#,
+        r#"<w:tblGrid><w:gridCol w:w="4680"/></w:tblGrid>"#,
+    ] {
+        assert!(
+            output_footnotes.contains(fragment),
+            "note table structure {fragment} was lost: {output_footnotes}"
+        );
+    }
+}
+
+#[test]
+fn an_unchanged_save_of_a_notes_package_is_byte_identical() {
+    let main = header_footer_main_document(
+        &format!(
+            "{}{}",
+            simple_paragraph("body text"),
+            body_with_note_reference("note body", "footnoteReference", "1")
+        ),
+        r#"<w:headerReference w:type="default" r:id="rId3"/>"#,
+    );
+    let header = header_xml(&simple_paragraph("header text"));
+    let footnotes = footnotes_xml(&format!(
+        "{}{}",
+        standard_special_notes("footnote"),
+        note_element("footnote", "1", "note text")
+    ));
+    let endnotes = endnotes_xml(&format!(
+        "{}{}",
+        standard_special_notes("endnote"),
+        note_element("endnote", "3", "endnote text")
+    ));
+    let source_package = build_notes_package(
+        &main,
+        &[
+            ("rId3", "header", "header1.xml"),
+            ("rId4", "footnotes", "footnotes.xml"),
+            ("rId5", "endnotes", "endnotes.xml"),
+        ],
+        &[
+            ("word/header1.xml", HEADER_CONTENT_TYPE, header.as_bytes()),
+            (
+                "word/footnotes.xml",
+                FOOTNOTES_CONTENT_TYPE,
+                footnotes.as_bytes(),
+            ),
+            (
+                "word/endnotes.xml",
+                ENDNOTES_CONTENT_TYPE,
+                endnotes.as_bytes(),
+            ),
+        ],
+    );
+    assert_unchanged_save_keeps_every_part(&source_package);
+}
+
+#[test]
+fn a_declared_but_unreferenced_notes_part_does_not_add_paragraphs() {
+    let main = notes_main_document(&simple_paragraph("body text"));
+    let footnotes = footnotes_xml(&note_element("footnote", "1", "unused note text"));
+    let source_package = build_notes_package(
+        &main,
+        &[("rId4", "footnotes", "footnotes.xml")],
+        &[(
+            "word/footnotes.xml",
+            FOOTNOTES_CONTENT_TYPE,
+            footnotes.as_bytes(),
+        )],
+    );
+
+    let imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["body text"],
+        "an unreferenced notes part does not inflate the model"
+    );
+    assert_eq!(
+        capability_of(&imported, CapabilityId::FootnotesEndnotes).state(),
+        CapabilityState::Unsupported,
+        "the capability is still detected, but stays as read-only as before"
+    );
+    assert_unchanged_save_keeps_every_part(&source_package);
+}
+
+#[test]
+fn writing_a_notes_import_as_new_docx_keeps_only_body_paragraphs() {
+    let main = notes_main_document(&format!(
+        "{}{}",
+        simple_paragraph("body text"),
+        body_with_note_reference("note body", "footnoteReference", "1")
+    ));
+    let footnotes = footnotes_xml(&note_element("footnote", "1", "note text"));
+    let source_package = build_notes_package(
+        &main,
+        &[("rId4", "footnotes", "footnotes.xml")],
+        &[(
+            "word/footnotes.xml",
+            FOOTNOTES_CONTENT_TYPE,
+            footnotes.as_bytes(),
+        )],
+    );
+    let imported = import_docx(Cursor::new(source_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["body text", "note body", "note text"]
+    );
+
+    let directory = tempfile::tempdir().unwrap();
+    let target = directory.path().join("new.docx");
+    imported.write_as_new_docx(&target).unwrap();
+
+    let reopened = import_docx_file(&target).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["body text", "note body"],
+        "note paragraphs must not leak into the new body"
     );
     assert!(
         reopened

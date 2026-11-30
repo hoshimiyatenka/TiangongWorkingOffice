@@ -15,9 +15,12 @@
 //! paragraph styles — are always reported as [`CapabilityState::Editable`].
 //! Optional structures are reported only when the imported package contains
 //! them; hyperlink text, bookmark-adjacent text, simple list text (tranche 2),
-//! table cell paragraph text (tranche 3) and header/footer paragraph text
-//! (tranche 4) are also `Editable` now, while their markup stays preserved
-//! byte-for-byte.
+//! table cell paragraph text (tranche 3), header/footer paragraph text
+//! (tranche 4) and note paragraph text (tranche 5) are also `Editable` now,
+//! while their markup stays preserved byte-for-byte. Header/footer text and note
+//! text are the two structures whose state is decided per import: their static
+//! default is the read-only or unsupported state a package gets when no
+//! referenced part could be imported, and the import overrides it.
 //!
 //! [`FidelityWarning`]: crate::FidelityWarning
 
@@ -166,7 +169,10 @@ impl CapabilityId {
             | Self::Tables => CapabilityState::Editable,
             // Header and footer text is decided per import: the default here is
             // the state a package gets when no referenced part could be
-            // imported, and the import overrides it when one could.
+            // imported, and the import overrides it when one could. Notes use
+            // the same rule with an `Unsupported` default, which is what keeps
+            // note references out of the editable model when the notes part
+            // could not be imported.
             Self::HeaderFooterText | Self::Comments => CapabilityState::PreservedReadOnly,
             Self::FootnotesEndnotes
             | Self::TrackedRevisions
@@ -203,7 +209,7 @@ impl CapabilityId {
                 "header and footer paragraph text is editable, one model paragraph per header or footer paragraph; each referenced part is rewritten in place and its markup, the content types and the relationship parts are preserved byte-for-byte, and adding or removing headers or footers, changing which part a section references and switching \u{201c}different first page\u{201d} or odd/even settings are not supported"
             }
             Self::FootnotesEndnotes => {
-                "footnote and endnote parts and references are preserved verbatim; a paragraph with a note reference is not editable"
+                "footnote and endnote parts and references are preserved verbatim; note text is only editable when a referenced notes part is imported, otherwise a paragraph with a note reference is not editable; adding or removing notes and changing numbering are not supported"
             }
             Self::Comments => {
                 "comment anchors and the comments part are preserved verbatim; comment text is not editable"
