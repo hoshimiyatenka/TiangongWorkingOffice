@@ -12,16 +12,24 @@
 //! so a save can rewrite just the changed text nodes and copy every other byte
 //! of the original package.
 //!
-//! Tables, drawings, fields, tracked revisions, equations, hyperlinks and other
-//! structures are preserved verbatim but are not editable. Each such body
-//! paragraph produces a [`FidelityWarning`].
+//! Tables, drawings, fields, tracked revisions, equations, note references and
+//! other structures are preserved verbatim but are not editable. Each such body
+//! paragraph produces a [`FidelityWarning`]. Bookmarks, comment anchors and
+//! hyperlinks are tolerated inside an editable paragraph: their markup is
+//! copied verbatim while the surrounding plain-text runs stay editable.
+//!
+//! The same scan records which optional structures are present so
+//! [`crate::ImportedDocx::capabilities`] can report them as structured
+//! [`Capability`] values.
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, BytesText, Event};
 use similar::{DiffTag, TextDiff};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::Range;
 
+use crate::capability::{Capability, CapabilityId};
 use crate::document::{ParagraphId, next_import_id};
 use crate::docx::{DocxError, STRICT_WORD_NAMESPACE, TRANSITIONAL_WORD_NAMESPACE};
 use crate::{Document, Paragraph, TextRun};
@@ -57,6 +65,7 @@ pub(crate) struct FaithfulSource {
     pub(crate) main_bom: bool,
     pub(crate) paragraphs: Vec<ParagraphTemplate>,
     pub(crate) warnings: Vec<FidelityWarning>,
+    pub(crate) capabilities: Vec<Capability>,
 }
 
 impl fmt::Debug for FaithfulSource {
@@ -68,6 +77,7 @@ impl fmt::Debug for FaithfulSource {
             .field("package_bytes", &self.package.len())
             .field("paragraphs", &self.paragraphs)
             .field("warnings", &self.warnings)
+            .field("capabilities", &self.capabilities)
             .finish()
     }
 }
@@ -75,6 +85,10 @@ impl fmt::Debug for FaithfulSource {
 impl FaithfulSource {
     pub(crate) fn warnings(&self) -> &[FidelityWarning] {
         &self.warnings
+    }
+
+    pub(crate) fn capabilities(&self) -> &[Capability] {
+        &self.capabilities
     }
 
     /// Writes the current model back into the original main document XML.
@@ -207,6 +221,7 @@ pub(crate) struct FaithfulParse {
     pub(crate) document: Document,
     pub(crate) paragraphs: Vec<ParagraphTemplate>,
     pub(crate) warnings: Vec<FidelityWarning>,
+    pub(crate) capabilities: Vec<Capability>,
 }
 
 pub(crate) fn parse_faithful_document(xml: &[u8]) -> Result<FaithfulParse, DocxError> {
@@ -625,6 +640,7 @@ struct Parser<'a> {
     draft: Option<TextDraft>,
     templates: Vec<ParagraphTemplate>,
     warnings: Vec<FidelityWarning>,
+    capabilities: BTreeSet<CapabilityId>,
     document: Document,
     import: u64,
     root_seen: bool,
@@ -635,6 +651,15 @@ struct Parser<'a> {
 
 impl<'a> Parser<'a> {
     fn new(xml: &'a [u8], import: u64) -> Self {
+        // The three structures implemented in this tranche are always part of
+        // the effective scope; optional structures are added when detected.
+        let capabilities = [
+            CapabilityId::PlainBodyParagraphs,
+            CapabilityId::CharacterStyles,
+            CapabilityId::ParagraphStyles,
+        ]
+        .into_iter()
+        .collect::<BTreeSet<_>>();
         Self {
             reader: Reader::from_reader(xml),
             nodes: Vec::new(),
@@ -643,6 +668,7 @@ impl<'a> Parser<'a> {
             draft: None,
             templates: Vec::new(),
             warnings: Vec::new(),
+            capabilities,
             document: Document::new(),
             import,
             root_seen: false,
@@ -689,6 +715,11 @@ impl<'a> Parser<'a> {
             document: self.document,
             paragraphs: self.templates,
             warnings: self.warnings,
+            capabilities: self
+                .capabilities
+                .into_iter()
+                .map(Capability::from_id)
+                .collect(),
         })
     }
 
@@ -699,6 +730,7 @@ impl<'a> Parser<'a> {
         end: usize,
     ) -> Result<(), DocxError> {
         let (qualified_name, local, namespace) = self.declare(element)?;
+        self.observe(&local, namespace.as_deref());
         let parent = parent_of(self.nodes.last().copied());
 
         if let Some(capture) = current_capture(&self.nodes) {
@@ -776,6 +808,7 @@ impl<'a> Parser<'a> {
         end: usize,
     ) -> Result<(), DocxError> {
         let (qualified_name, local, namespace) = self.declare(element)?;
+        self.observe(&local, namespace.as_deref());
         let parent = parent_of(self.nodes.last().copied());
 
         if let Some(capture) = current_capture(&self.nodes) {
@@ -928,12 +961,12 @@ impl<'a> Parser<'a> {
                 state.run_text = Some(String::new());
                 Ok(Node::Run(capture))
             }
-            "bookmarkStart"
-            | "bookmarkEnd"
-            | "proofErr"
-            | "lastRenderedPageBreak"
-            | "commentRangeStart"
-            | "commentRangeEnd" => Ok(Node::Opaque(Some(capture))),
+            "proofErr" | "lastRenderedPageBreak" => Ok(Node::Opaque(Some(capture))),
+            // Bookmark, comment-anchor and hyperlink markup is preserved
+            // verbatim inside an editable paragraph; only the surrounding runs
+            // enter the text model. The capability table decides whether a
+            // structure may coexist with editable text.
+            other if coexisting_inline(other) => Ok(Node::Opaque(Some(capture))),
             other => {
                 self.mark_not_editable(capture, &unsupported_message(other));
                 Ok(Node::Opaque(Some(capture)))
@@ -953,14 +986,8 @@ impl<'a> Parser<'a> {
             return;
         }
         match local {
-            "pPr"
-            | "bookmarkStart"
-            | "bookmarkEnd"
-            | "proofErr"
-            | "lastRenderedPageBreak"
-            | "commentRangeStart"
-            | "commentRangeEnd" => {}
-            "r" => {}
+            "pPr" | "r" | "proofErr" | "lastRenderedPageBreak" => {}
+            other if coexisting_inline(other) => {}
             other => self.mark_not_editable(capture, &unsupported_message(other)),
         }
     }
@@ -1117,6 +1144,18 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// Records which optional structure an element represents.
+    ///
+    /// Detection is independent of the edit decision: a structure can be
+    /// detected and still leave its surrounding text editable (bookmarks,
+    /// comment anchors) or keep the paragraph out of the model (fields,
+    /// revisions, drawings, equations).
+    fn observe(&mut self, local: &str, namespace: Option<&str>) {
+        if let Some(id) = capability_of(local, namespace) {
+            self.capabilities.insert(id);
+        }
+    }
+
     fn mark_not_editable(&mut self, capture: usize, message: &str) {
         let Some(state) = self.captures.get_mut(capture).and_then(Option::as_mut) else {
             return;
@@ -1188,6 +1227,48 @@ fn is_word_namespace(namespace: Option<&str>) -> bool {
         namespace,
         Some(TRANSITIONAL_WORD_NAMESPACE | STRICT_WORD_NAMESPACE)
     )
+}
+
+/// Maps an element to the optional structure it represents, if any.
+///
+/// Equations are namespaced in the OMML namespace, so their local name is
+/// matched for every namespace; all other structures are WordprocessingML.
+fn capability_of(local: &str, namespace: Option<&str>) -> Option<CapabilityId> {
+    if !is_word_namespace(namespace) {
+        return matches!(local, "oMath" | "oMathPara").then_some(CapabilityId::Equations);
+    }
+    match local {
+        "hyperlink" => Some(CapabilityId::Hyperlinks),
+        "bookmarkStart" | "bookmarkEnd" => Some(CapabilityId::Bookmarks),
+        "numPr" => Some(CapabilityId::SimpleLists),
+        "tbl" => Some(CapabilityId::Tables),
+        "headerReference" | "footerReference" => Some(CapabilityId::HeaderFooterText),
+        "footnoteReference" | "endnoteReference" => Some(CapabilityId::FootnotesEndnotes),
+        "commentRangeStart" | "commentRangeEnd" | "commentReference" => {
+            Some(CapabilityId::Comments)
+        }
+        "fldSimple" | "fldChar" | "instrText" => Some(CapabilityId::Fields),
+        "drawing" | "pict" | "object" => Some(CapabilityId::Drawings),
+        "oMath" | "oMathPara" => Some(CapabilityId::Equations),
+        _ if is_tracked_revision(local) => Some(CapabilityId::TrackedRevisions),
+        _ => None,
+    }
+}
+
+/// Returns `true` when an inline paragraph-level structure may stay inside an
+/// editable paragraph.
+///
+/// The decision comes from the capability table: an `Unsupported` structure
+/// always forces its host paragraph out of the model, while `Editable` and
+/// `PreservedReadOnly` structures coexist with editable text.
+fn coexisting_inline(local: &str) -> bool {
+    let id = match local {
+        "hyperlink" => CapabilityId::Hyperlinks,
+        "bookmarkStart" | "bookmarkEnd" => CapabilityId::Bookmarks,
+        "commentRangeStart" | "commentRangeEnd" => CapabilityId::Comments,
+        _ => return false,
+    };
+    id.allows_coexistence()
 }
 
 fn is_tracked_revision(local: &str) -> bool {

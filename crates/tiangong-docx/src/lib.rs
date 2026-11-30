@@ -24,17 +24,29 @@
 //!   parts intact.
 //!
 //! Regions that cannot be written back reliably (fields, tracked revisions,
-//! drawings, equations, hyperlinks) are preserved verbatim but reported through
-//! [`ImportedDocx::warnings`]. There is deliberately no operation that writes
-//! the source document in place.
+//! drawings, equations, note references) are preserved verbatim but reported
+//! through [`ImportedDocx::warnings`]. Hyperlinks, bookmarks, comment anchors
+//! and list numbering are preserved the same way while the plain text around
+//! them stays editable.
+//!
+//! [`ImportedDocx::capabilities`] is the structured view of that editable
+//! scope: each optional structure has a stable [`CapabilityId`], a
+//! [`CapabilityState`] and a human-readable rule. The matrix, including which
+//! items are implemented and which are planned, is documented in
+//! `docs/architecture/docx-editable-scope.md`.
+//!
+//! There is deliberately no operation that writes the source document in
+//! place.
 
 #![forbid(unsafe_code)]
 
+mod capability;
 mod document;
 mod docx;
 mod editor;
 mod fidelity;
 
+pub use capability::{Capability, CapabilityId, CapabilityState};
 pub use document::{Document, Paragraph, TextRun};
 pub use docx::{
     DocxError, ImportedDocx, import_docx, import_docx_file, write_new_docx, write_new_docx_file,

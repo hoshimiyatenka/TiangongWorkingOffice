@@ -17,6 +17,7 @@ use tempfile::NamedTempFile;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::capability::{Capability, CapabilityId, normalize};
 use crate::document::Document;
 use crate::fidelity::{FaithfulSource, FidelityWarning, parse_faithful_document};
 
@@ -24,6 +25,16 @@ const CONTENT_TYPES_PART: &str = "[Content_Types].xml";
 const ROOT_RELATIONSHIPS_PART: &str = "_rels/.rels";
 const MAIN_DOCUMENT_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
+const HEADER_CONTENT_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml";
+const FOOTER_CONTENT_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml";
+const FOOTNOTES_CONTENT_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml";
+const ENDNOTES_CONTENT_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml";
+const COMMENTS_CONTENT_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml";
 const TRANSITIONAL_OFFICE_DOCUMENT_RELATIONSHIP: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
 const STRICT_OFFICE_DOCUMENT_RELATIONSHIP: &str =
@@ -81,11 +92,46 @@ impl ImportedDocx {
     /// Returns regions that are preserved verbatim but cannot be edited.
     ///
     /// Tables and drawings are expected to be preserved; fields, tracked
-    /// revisions, equations, hyperlinks and other inline structures are listed
-    /// here so the caller can tell the user why those paragraphs are read-only.
+    /// revisions, equations, note references and other inline structures are
+    /// listed here so the caller can tell the user why those paragraphs are
+    /// read-only.
     #[must_use]
     pub fn warnings(&self) -> &[FidelityWarning] {
         self.faithful.warnings()
+    }
+
+    /// Returns the effective editable-scope capabilities of this import.
+    ///
+    /// The three implemented structures (plain body paragraphs, character
+    /// styles and paragraph styles) are always present as
+    /// [`CapabilityState::Editable`]. Every optional structure that the package
+    /// contains — hyperlinks, bookmarks, simple lists, tables, header or footer
+    /// text, footnotes or endnotes, comments, tracked revisions, fields,
+    /// drawings and equations — is reported once with its state and edit rule.
+    /// The list is ordered by [`CapabilityId`], so the same package always
+    /// produces the same sequence.
+    ///
+    /// Capabilities are an additive structured view; [`ImportedDocx::warnings`]
+    /// keeps reporting the same paragraphs that are preserved unchanged.
+    ///
+    /// [`CapabilityState::Editable`]: crate::CapabilityState::Editable
+    /// [`CapabilityId`]: crate::CapabilityId
+    #[must_use]
+    pub fn capabilities(&self) -> &[Capability] {
+        self.faithful.capabilities()
+    }
+
+    /// Returns the capability entry for one structure, if the package contains
+    /// it.
+    ///
+    /// The three implemented structures are always reported; optional
+    /// structures return `None` when they are absent from the package.
+    #[must_use]
+    pub fn capability(&self, id: CapabilityId) -> Option<&Capability> {
+        self.faithful
+            .capabilities()
+            .iter()
+            .find(|capability| capability.id() == id)
     }
 
     /// Consumes the import and returns its model.
@@ -111,6 +157,12 @@ impl ImportedDocx {
     /// paragraph imported at that position. Changed text is split into
     /// independent ranges, so untouched text between two edits keeps its run
     /// formatting. Structural edits are rejected.
+    ///
+    /// This is also where [`ImportedDocx::capabilities`] gates the write: a
+    /// structure reported as preserved read-only or unsupported never reaches
+    /// the model, so it is copied byte-for-byte, and any edit that would need it
+    /// fails with [`DocxError::UnsupportedFidelityEdit`] instead of rewriting
+    /// the original XML.
     pub fn write_fidelity_copy<W: Write + Seek>(&self, writer: W) -> Result<(), DocxError> {
         let main_xml = self.faithful.render_main_document(&self.document)?;
         write_faithful_package(&self.faithful, &main_xml, writer)
@@ -373,7 +425,7 @@ fn write_faithful_package<W: Write + Seek>(
 }
 
 fn read_package(package: Vec<u8>) -> Result<(Document, FaithfulSource), DocxError> {
-    let (main_part_name, main_document_xml, main_bom, parse) = {
+    let (main_part_name, main_document_xml, main_bom, parse, package_capabilities) = {
         let mut archive = ZipArchive::new(Cursor::new(package.as_slice()))
             .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
         let content_types_xml =
@@ -406,8 +458,17 @@ fn read_package(package: Vec<u8>) -> Result<(Document, FaithfulSource), DocxErro
             main_document_xml.drain(..3);
         }
         let parse = parse_faithful_document(&main_document_xml)?;
-        (archive_name.to_owned(), main_document_xml, main_bom, parse)
+        let package_capabilities = detect_package_capabilities(&content_types, &mut archive)?;
+        (
+            archive_name.to_owned(),
+            main_document_xml,
+            main_bom,
+            parse,
+            package_capabilities,
+        )
     };
+    let mut capabilities = parse.capabilities;
+    capabilities.extend(package_capabilities.into_iter().map(Capability::from_id));
     let faithful = FaithfulSource {
         package,
         main_part_name,
@@ -415,8 +476,47 @@ fn read_package(package: Vec<u8>) -> Result<(Document, FaithfulSource), DocxErro
         main_bom,
         paragraphs: parse.paragraphs,
         warnings: parse.warnings,
+        capabilities: normalize(capabilities),
     };
     Ok((parse.document, faithful))
+}
+
+/// Detects header, footer, footnote, endnote and comment parts.
+///
+/// A part counts only when the content types declare its WordprocessingML
+/// content type and the archive really contains it; a stale `Override` for a
+/// missing part is not a capability of the package.
+fn detect_package_capabilities<R: Read + Seek>(
+    content_types: &ContentTypes,
+    archive: &mut ZipArchive<R>,
+) -> Result<Vec<CapabilityId>, DocxError> {
+    let mut names = Vec::with_capacity(archive.len());
+    for index in 0..archive.len() {
+        let file = archive
+            .by_index_raw(index)
+            .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
+        names.push(file.name().to_owned());
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    for (part_name, content_type) in &content_types.overrides {
+        let Some(id) = package_capability(content_type) else {
+            continue;
+        };
+        let archive_name = part_name.strip_prefix('/').unwrap_or(part_name);
+        if names.iter().any(|name| name == archive_name) {
+            ids.insert(id);
+        }
+    }
+    Ok(ids.into_iter().collect())
+}
+
+fn package_capability(content_type: &str) -> Option<CapabilityId> {
+    match content_type {
+        HEADER_CONTENT_TYPE | FOOTER_CONTENT_TYPE => Some(CapabilityId::HeaderFooterText),
+        FOOTNOTES_CONTENT_TYPE | ENDNOTES_CONTENT_TYPE => Some(CapabilityId::FootnotesEndnotes),
+        COMMENTS_CONTENT_TYPE => Some(CapabilityId::Comments),
+        _ => None,
+    }
 }
 
 fn read_zip_part<R: Read + Seek>(
