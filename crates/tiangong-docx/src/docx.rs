@@ -22,9 +22,10 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use crate::capability::{Capability, CapabilityId, CapabilityState, normalize};
 use crate::document::{Document, Paragraph, next_import_id};
 use crate::fidelity::{
-    FaithfulSource, FidelityWarning, HeaderFooterReference, NoteCoexistence, NoteKind,
-    NoteReferences, ParagraphTemplate, RenderedPart, SourcePart, parse_faithful_document,
-    parse_faithful_header_footer, parse_faithful_notes, scan_note_references,
+    FaithfulSource, FidelityWarning, HeaderFooterReference, InlineCoexistence, NoteCoexistence,
+    NoteKind, NoteReferences, ParagraphTemplate, RenderedPart, SourcePart, parse_faithful_comments,
+    parse_faithful_document, parse_faithful_header_footer, parse_faithful_notes,
+    scan_comment_references, scan_note_references,
 };
 
 const CONTENT_TYPES_PART: &str = "[Content_Types].xml";
@@ -61,6 +62,10 @@ const TRANSITIONAL_ENDNOTES_RELATIONSHIP: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes";
 const STRICT_ENDNOTES_RELATIONSHIP: &str =
     "http://purl.oclc.org/ooxml/officeDocument/relationships/endnotes";
+const TRANSITIONAL_COMMENTS_RELATIONSHIP: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments";
+const STRICT_COMMENTS_RELATIONSHIP: &str =
+    "http://purl.oclc.org/ooxml/officeDocument/relationships/comments";
 pub(crate) const TRANSITIONAL_WORD_NAMESPACE: &str =
     "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 pub(crate) const STRICT_WORD_NAMESPACE: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
@@ -73,6 +78,7 @@ const RELATIONSHIPS_MAX_BYTES: u64 = 1024 * 1024;
 const MAIN_DOCUMENT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 const HEADER_FOOTER_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const NOTES_MAX_BYTES: u64 = 16 * 1024 * 1024;
+const COMMENTS_MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// How often a unique temporary file name is tried before giving up.
 const TEMPORARY_FILE_ATTEMPTS: u32 = 64;
 
@@ -123,9 +129,10 @@ impl HeaderFooterKind {
 /// The values line up with [`ImportedDocx::document`] paragraph order: body
 /// paragraphs come first, then the paragraphs of every imported header part in
 /// reference order, then the paragraphs of every imported footer part, then the
-/// paragraphs of the imported footnotes part and finally those of the imported
-/// endnotes part. `part` is the package part name exactly as it is stored in the
-/// ZIP archive, for example `word/header1.xml` or `word/footnotes.xml`.
+/// paragraphs of the imported footnotes part, then those of the imported
+/// endnotes part and finally those of the imported comments part. `part` is the
+/// package part name exactly as it is stored in the ZIP archive, for example
+/// `word/header1.xml`, `word/footnotes.xml` or `word/comments.xml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ParagraphLocation {
@@ -161,6 +168,14 @@ pub enum ParagraphLocation {
         /// exactly as it is stored in the part, for example `2`.
         id: String,
     },
+    /// A paragraph of a comment.
+    Comment {
+        /// Package part name, for example `word/comments.xml`.
+        part: String,
+        /// The `w:id` of the `w:comment` element the paragraph belongs to,
+        /// exactly as it is stored in the part, for example `0`.
+        id: String,
+    },
 }
 
 /// The role one parsed XML part plays in the editable model.
@@ -176,6 +191,8 @@ pub(crate) enum PartRole {
     Footnote,
     /// A `w:endnotes` part (endnote paragraphs).
     Endnote,
+    /// A `w:comments` part (comment paragraphs).
+    Comment,
 }
 
 /// An imported DOCX and the original package it came from.
@@ -188,11 +205,12 @@ pub(crate) enum PartRole {
 /// order. Since tranche 5 it contains the note paragraphs of the referenced
 /// footnotes and endnotes parts as well, appended after the header and footer
 /// paragraphs; [`ImportedDocx::paragraph_locations`] tells callers which
-/// paragraphs those are. The original package bytes and the mapping from each
-/// editable paragraph back to the XML part it came from are retained so
-/// [`ImportedDocx::write_fidelity_copy`] can rewrite only changed text and copy
-/// everything else, including all table, header, footer and note markup,
-/// verbatim.
+/// paragraphs those are. Since tranche 6 it contains the paragraphs of the
+/// referenced comments part, appended after the note paragraphs. The original
+/// package bytes and the mapping from each editable paragraph back to the XML
+/// part it came from are retained so [`ImportedDocx::write_fidelity_copy`] can
+/// rewrite only changed text and copy everything else, including all table,
+/// header, footer, note and comment markup, verbatim.
 ///
 /// The package is a snapshot held in memory, so a fidelity copy can be written
 /// over the path the document was imported from without reading the file again.
@@ -224,9 +242,9 @@ impl ImportedDocx {
     /// `paragraph_locations()[i]` describes `document().paragraphs()[i]`. Body
     /// paragraphs are [`ParagraphLocation::Body`]; every imported header or
     /// footer paragraph names its part and header/footer kind, and every
-    /// imported note paragraph names its part and the `w:id` of the note it
-    /// belongs to. A header or footer part that is referenced by several
-    /// sections appears once, at the position of its first reference.
+    /// imported note or comment paragraph names its part and the `w:id` of the
+    /// note or comment it belongs to. A header or footer part that is referenced
+    /// by several sections appears once, at the position of its first reference.
     #[must_use]
     pub fn paragraph_locations(&self) -> &[ParagraphLocation] {
         &self.locations
@@ -253,8 +271,8 @@ impl ImportedDocx {
     ///
     /// Tables and drawings are expected to be preserved; fields, tracked
     /// revisions, equations and other inline structures are listed here so the
-    /// caller can tell the user why those paragraphs are read-only. Note
-    /// references are listed only when their notes part could not be imported;
+    /// caller can tell the user why those paragraphs are read-only. Note and
+    /// comment references are listed only when their part could not be imported;
     /// otherwise they are preserved markers inside editable paragraphs.
     #[must_use]
     pub fn warnings(&self) -> &[FidelityWarning] {
@@ -270,15 +288,19 @@ impl ImportedDocx {
     /// endnotes, comments, tracked revisions, fields, drawings and equations —
     /// is reported once with its state and edit rule. Hyperlink text,
     /// bookmark-adjacent text, simple list text, table cell paragraph text,
-    /// header/footer paragraph text and note paragraph text are `Editable`; the
-    /// remaining optional structures are preserved read-only or unsupported.
+    /// header/footer paragraph text, note paragraph text and comment paragraph
+    /// text are `Editable`; the remaining optional structures are preserved
+    /// read-only or unsupported.
     /// Header and footer text is only `Editable` when at least one referenced
     /// part was imported; a package that merely contains header/footer parts, or
     /// whose references do not resolve, reports `PreservedReadOnly` and explains
     /// why in a warning. Footnotes and endnotes follow the same rule: they are
     /// `Editable` only when at least one referenced notes part was imported, and
     /// otherwise stay `Unsupported`, which keeps their references out of the
-    /// editable model as before.
+    /// editable model as before. Comments are `Editable` only when the comments
+    /// part the main document references was imported; otherwise they stay
+    /// `PreservedReadOnly`, a warning explains why and a paragraph with a
+    /// comment reference stays out of the editable model.
     /// The list is ordered by [`CapabilityId`], so the same package always
     /// produces the same sequence.
     ///
@@ -315,11 +337,11 @@ impl ImportedDocx {
     ///
     /// This ignores the original package entirely. Use
     /// [`ImportedDocx::write_fidelity_copy`] to keep the original layout.
-    /// Only body paragraphs are written: paragraphs imported from header, footer
-    /// and note parts are not part of the new minimal package's body, because the
-    /// minimal writer creates none of those parts. The destination is replaced
-    /// atomically, so passing the import's source file replaces it with the
-    /// plain-text package.
+    /// Only body paragraphs are written: paragraphs imported from header, footer,
+    /// note and comment parts are not part of the new minimal package's body,
+    /// because the minimal writer creates none of those parts. The destination
+    /// is replaced atomically, so passing the import's source file replaces it
+    /// with the plain-text package.
     pub fn write_as_new_docx(&self, destination: impl AsRef<Path>) -> Result<(), DocxError> {
         write_new_docx_file(&self.body_document(), destination)
     }
@@ -327,8 +349,8 @@ impl ImportedDocx {
     /// Returns the model paragraphs that belong to the main document body.
     ///
     /// Paragraphs appended after import have no location metadata yet; they are
-    /// body paragraphs, so they are kept. Imported header, footer and note
-    /// paragraphs are skipped.
+    /// body paragraphs, so they are kept. Imported header, footer, note and
+    /// comment paragraphs are skipped.
     fn body_document(&self) -> Document {
         let mut document = Document::new();
         for (index, paragraph) in self.document.paragraphs().iter().enumerate() {
@@ -351,9 +373,9 @@ impl ImportedDocx {
     /// independent ranges, so untouched text between two edits keeps its run
     /// formatting. Structural edits are rejected.
     ///
-    /// The main document and every imported header, footer and notes part are
-    /// rewritten independently: a part whose paragraphs did not change is
-    /// raw-copied and stays byte-identical, including its UTF-8 BOM. Content
+    /// The main document and every imported header, footer, notes and comments
+    /// part are rewritten independently: a part whose paragraphs did not change
+    /// is raw-copied and stays byte-identical, including its UTF-8 BOM. Content
     /// types and relationship parts are never rewritten.
     ///
     /// This is also where [`ImportedDocx::capabilities`] gates the write: a
@@ -523,8 +545,9 @@ impl DocxError {
 ///
 /// The entire package is retained so it can be copied faithfully on save. Only
 /// the content-types declaration, root relationships, main document XML, the
-/// main part's relationship part and the referenced header, footer, footnotes
-/// and endnotes parts are parsed at import time; other parts stay compressed.
+/// main part's relationship part and the referenced header, footer, footnotes,
+/// endnotes and comments parts are parsed at import time; other parts stay
+/// compressed.
 pub fn import_docx<R: Read + Seek>(mut reader: R) -> Result<ImportedDocx, DocxError> {
     let length = reader.seek(SeekFrom::End(0))?;
     reader.seek(SeekFrom::Start(0))?;
@@ -939,9 +962,10 @@ fn read_package(package: Vec<u8>) -> Result<(Document, FaithfulSource), DocxErro
         let import = next_import_id();
 
         // The main part's relationship part is read once and shared by header,
-        // footer, footnote and endnote resolution. Note references are scanned
-        // before the main part is parsed, because a reference only stays inside
-        // an editable paragraph when its notes part will actually be imported.
+        // footer, footnote, endnote and comment resolution. Note and comment
+        // references are scanned before the main part is parsed, because a
+        // reference only stays inside an editable paragraph when its part will
+        // actually be imported.
         let mut relationships = read_main_relationships(&mut archive, archive_name);
         let mut warnings = Vec::new();
         let note_references = scan_note_references(&main_document_xml);
@@ -953,12 +977,21 @@ fn read_package(package: Vec<u8>) -> Result<(Document, FaithfulSource), DocxErro
             import,
             &mut warnings,
         );
-        let coexistence = NoteCoexistence::new(
+        let note_coexistence = NoteCoexistence::new(
             note_plans
                 .iter()
                 .any(|plan| plan.kind == NoteKind::Footnote),
             note_plans.iter().any(|plan| plan.kind == NoteKind::Endnote),
         );
+        let comment_plan = plan_comment_part(
+            &mut archive,
+            archive_name,
+            &mut relationships,
+            scan_comment_references(&main_document_xml),
+            import,
+            &mut warnings,
+        );
+        let coexistence = InlineCoexistence::new(note_coexistence, comment_plan.is_some());
 
         let parse = parse_faithful_document(&main_document_xml, import, coexistence)?;
         let signature_parts = package_signature_parts(&archive);
@@ -1006,6 +1039,20 @@ fn read_package(package: Vec<u8>) -> Result<(Document, FaithfulSource), DocxErro
         parts.append(&mut notes.parts);
         paragraphs.append(&mut notes.templates);
 
+        let first_comment_part = parts.len();
+        let mut comments = import_comment_part(
+            comment_plan,
+            import,
+            paragraphs.len(),
+            first_comment_part,
+            &mut warnings,
+            &mut capabilities,
+        );
+        let comment_parts = comments.parts.len();
+        document.paragraphs_mut().append(&mut comments.paragraphs);
+        parts.append(&mut comments.parts);
+        paragraphs.append(&mut comments.templates);
+
         let capability_present = capabilities
             .iter()
             .any(|capability| capability.id() == CapabilityId::HeaderFooterText);
@@ -1041,6 +1088,29 @@ fn read_package(package: Vec<u8>) -> Result<(Document, FaithfulSource), DocxErro
             ));
         } else if notes_present {
             capabilities.push(Capability::from_id(CapabilityId::FootnotesEndnotes));
+        }
+
+        // Comments follow the same per-import rule with a `PreservedReadOnly`
+        // default: the comments part is only imported when the main document
+        // references a comment, so a package without a usable part keeps its
+        // reference paragraphs out of the model and explains why.
+        let comments_present = capabilities
+            .iter()
+            .any(|capability| capability.id() == CapabilityId::Comments);
+        capabilities.retain(|capability| capability.id() != CapabilityId::Comments);
+        if comment_parts > 0 {
+            capabilities.push(Capability::with_state(
+                CapabilityId::Comments,
+                CapabilityState::Editable,
+                COMMENTS_EDITABLE_MESSAGE,
+            ));
+        } else if comments_present {
+            capabilities.push(Capability::with_state(
+                CapabilityId::Comments,
+                CapabilityState::PreservedReadOnly,
+                COMMENTS_READ_ONLY_MESSAGE,
+            ));
+            warnings.push(FidelityWarning::new(COMMENTS_READ_ONLY_WARNING));
         }
 
         (
@@ -1084,9 +1154,19 @@ const HEADER_FOOTER_READ_ONLY_WARNING: &str = "the package declares or reference
 /// endnotes part became editable.
 const NOTES_EDITABLE_MESSAGE: &str = "footnote and endnote paragraph text is editable, one model paragraph per note paragraph; note references, note ids, numbering settings and the special separator notes are preserved byte-for-byte, each referenced notes part is rewritten in place, and adding or removing notes, changing numbering or moving a reference is not supported";
 
+/// The capability message used when the comments part became editable.
+const COMMENTS_EDITABLE_MESSAGE: &str = "comment paragraph text is editable, one model paragraph per comment paragraph; comment anchors (w:commentRangeStart/w:commentRangeEnd), the comment ids, authors, dates and initials of every w:comment and the comment references are preserved byte-for-byte, the referenced comments part is rewritten in place, and adding, deleting or repointing comments and editing comment metadata are not supported";
+
+/// The capability message used when comments exist but no comments part could be
+/// imported for editing.
+const COMMENTS_READ_ONLY_MESSAGE: &str = "comment anchors, comment references and the comments part are preserved verbatim; no comments part could be imported, so comment text is not editable and a paragraph with a comment reference is not editable";
+
+/// The warning that accompanies [`COMMENTS_READ_ONLY_MESSAGE`].
+const COMMENTS_READ_ONLY_WARNING: &str = "the package references comments but no referenced comments part could be imported for editing; comment text is preserved unchanged and is not editable, and paragraphs with a comment reference stay out of the editable model";
+
 /// The main part's relationship part, read once per import.
 ///
-/// Header, footer, footnote and endnote resolution all use the same
+/// Header, footer, footnote, endnote and comment resolution all use the same
 /// relationships, and the "could not be read" warning is only emitted when a
 /// reference actually needs them. An import that references none of those parts
 /// therefore never mentions the relationship part.
@@ -1115,10 +1195,10 @@ impl MainRelationships {
             self.warned = true;
             let message = match &self.reason {
                 Some(reason) => format!(
-                    "{reason}; header, footer, footnote and endnote text of this package is preserved unchanged and is not editable"
+                    "{reason}; header, footer, footnote, endnote and comment text of this package is preserved unchanged and is not editable"
                 ),
                 None => format!(
-                    "the main document references header, footer, footnote or endnote parts but has no readable relationship part /{}; that text is preserved unchanged and is not editable",
+                    "the main document references header, footer, footnote, endnote or comment parts but has no readable relationship part /{}; that text is preserved unchanged and is not editable",
                     self.part
                 ),
             };
@@ -1499,6 +1579,165 @@ fn import_note_parts(
     imported
 }
 
+/// One comments part that will be imported for editing.
+///
+/// A document has at most one comments part. Like a notes part it is resolved,
+/// read and validated before the main document is parsed, because a
+/// `w:commentReference` only stays inside an editable paragraph when the part is
+/// imported. A declared but unreferenced part is never planned: the main
+/// document must refer to at least one comment id.
+struct PlannedCommentPart {
+    /// Package part name, for example `word/comments.xml`.
+    name: String,
+    /// Part XML without a UTF-8 BOM.
+    xml: Vec<u8>,
+    bom: bool,
+}
+
+/// Resolves the comments part the main document references.
+///
+/// Resolution follows the same rules as headers, footers and notes (internal
+/// target, package-internal path, parsed by the shared parser) and never fails
+/// the import: every problem is a warning that leaves the comments part
+/// read-only, so comment references keep excluding their paragraphs.
+fn plan_comment_part<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    main_part_name: &str,
+    relationships: &mut MainRelationships,
+    referenced: bool,
+    import: u64,
+    warnings: &mut Vec<FidelityWarning>,
+) -> Option<PlannedCommentPart> {
+    if !referenced {
+        return None;
+    }
+    let relationships_part = relationships.part.clone();
+    let base_directory = relationships.base_directory.clone();
+    let resolved = relationships.require(warnings)?;
+    let Some(relationship) = resolved
+        .iter()
+        .find(|relationship| relationship.matches_comment())
+    else {
+        warnings.push(FidelityWarning::new(format!(
+            "the main document references comments but /{relationships_part} has no comments relationship; comment text is preserved unchanged and is not editable"
+        )));
+        return None;
+    };
+    if relationship.external {
+        warnings.push(FidelityWarning::new(format!(
+            "the comments relationship {} points at the external target {:?}, which is not supported; comment text is preserved unchanged and is not editable",
+            relationship.id, relationship.target
+        )));
+        return None;
+    }
+    let target = match resolve_relationship_target(
+        &base_directory,
+        &relationship.target,
+        &relationships_part,
+    ) {
+        Ok(target) => target,
+        Err(error) => {
+            warnings.push(FidelityWarning::new(format!(
+                "the comments relationship {} could not be resolved: {error}; comment text is preserved unchanged and is not editable",
+                relationship.id
+            )));
+            return None;
+        }
+    };
+    if target == main_part_name {
+        warnings.push(FidelityWarning::new(format!(
+            "the comments relationship {} points at the main document part /{target}; comment text is preserved unchanged and is not editable",
+            relationship.id
+        )));
+        return None;
+    }
+    let mut xml = match read_zip_part(archive, &target, COMMENTS_MAX_BYTES) {
+        Ok(xml) => xml,
+        Err(error) => {
+            warnings.push(FidelityWarning::new(format!(
+                "comments part /{target} is not usable ({error}); it is preserved unchanged and is not editable"
+            )));
+            return None;
+        }
+    };
+    let bom = xml.starts_with(&[0xEF, 0xBB, 0xBF]);
+    if bom {
+        xml.drain(..3);
+    }
+    // Probe the part before the main document is parsed: a part that cannot be
+    // imported must not keep its comment references editable. The result is
+    // discarded because the paragraph identities depend on the parts that come
+    // before it; the part is parsed again at its final position.
+    if let Err(error) = parse_faithful_comments(&xml, import, 0, 0) {
+        warnings.push(FidelityWarning::new(format!(
+            "comments part /{target} could not be imported: {}; it is preserved unchanged and is not editable",
+            error.with_part(&target)
+        )));
+        return None;
+    }
+    Some(PlannedCommentPart {
+        name: target,
+        xml,
+        bom,
+    })
+}
+
+/// The editable paragraphs and parts of the imported comments part.
+struct ImportedCommentPart {
+    parts: Vec<SourcePart>,
+    paragraphs: Vec<Paragraph>,
+    templates: Vec<ParagraphTemplate>,
+}
+
+/// Imports the planned comments part.
+///
+/// The paragraphs are appended after every body, header, footer and note
+/// paragraph, so model order stays deterministic: body, header/footer parts in
+/// reference order, footnotes, endnotes and finally the comments part in
+/// document order. The part keeps its own byte mapping, so a save rewrites only
+/// the comments part when a comment paragraph changed.
+fn import_comment_part(
+    plan: Option<PlannedCommentPart>,
+    import: u64,
+    first_index: usize,
+    first_part: usize,
+    warnings: &mut Vec<FidelityWarning>,
+    capabilities: &mut Vec<Capability>,
+) -> ImportedCommentPart {
+    let mut imported = ImportedCommentPart {
+        parts: Vec::new(),
+        paragraphs: Vec::new(),
+        templates: Vec::new(),
+    };
+    let Some(plan) = plan else {
+        return imported;
+    };
+    match parse_faithful_comments(&plan.xml, import, first_index, first_part) {
+        Ok(parse) => {
+            imported
+                .paragraphs
+                .extend(parse.document.paragraphs().iter().cloned());
+            imported.templates.extend(parse.paragraphs);
+            warnings.extend(parse.warnings);
+            capabilities.extend(parse.capabilities);
+            imported.parts.push(SourcePart {
+                name: plan.name,
+                xml: plan.xml,
+                bom: plan.bom,
+                role: PartRole::Comment,
+            });
+        }
+        Err(error) => {
+            warnings.push(FidelityWarning::new(format!(
+                "comments part /{} could not be imported: {}; it is preserved unchanged and is not editable",
+                plan.name,
+                error.with_part(&plan.name)
+            )));
+        }
+    }
+    imported
+}
+
 /// One parsed `Relationship` element of a relationship part.
 #[derive(Debug, Clone)]
 struct Relationship {
@@ -1528,6 +1767,14 @@ impl Relationship {
         };
         expected.contains(&self.relationship_type.as_str())
     }
+
+    /// Returns `true` when this relationship can provide a comments part.
+    ///
+    /// A document has at most one comments part, so the first matching
+    /// relationship is used and later ones are ignored.
+    fn matches_comment(&self) -> bool {
+        COMMENTS_RELATIONSHIP_TYPES.contains(&self.relationship_type.as_str())
+    }
 }
 
 const HEADER_RELATIONSHIP_TYPES: [&str; 2] =
@@ -1541,6 +1788,10 @@ const FOOTNOTES_RELATIONSHIP_TYPES: [&str; 2] = [
 const ENDNOTES_RELATIONSHIP_TYPES: [&str; 2] = [
     TRANSITIONAL_ENDNOTES_RELATIONSHIP,
     STRICT_ENDNOTES_RELATIONSHIP,
+];
+const COMMENTS_RELATIONSHIP_TYPES: [&str; 2] = [
+    TRANSITIONAL_COMMENTS_RELATIONSHIP,
+    STRICT_COMMENTS_RELATIONSHIP,
 ];
 
 /// Returns the relationship part name that belongs to `part_name`.

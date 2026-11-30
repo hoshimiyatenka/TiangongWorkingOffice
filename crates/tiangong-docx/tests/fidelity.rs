@@ -921,6 +921,7 @@ fn capability_detection_covers_every_optional_structure_in_the_package() {
         "drawing or embedded object",
         "non-Word markup (<oMath>)",
         "a note reference",
+        "a comment reference",
     ] {
         assert!(
             warnings.contains(expected),
@@ -930,16 +931,13 @@ fn capability_detection_covers_every_optional_structure_in_the_package() {
 
     // Only plain-text paragraphs (with bookmark, hyperlink and comment anchors)
     // reach the editable model; the hyperlink text is part of the paragraph
-    // text since tranche 2 and the table cell paragraph since tranche 3.
+    // text since tranche 2 and the table cell paragraph since tranche 3. Since
+    // tranche 6 a `w:commentReference` keeps its paragraph read-only unless the
+    // comments part is imported, and this package declares the part without a
+    // comments relationship, so "commented text" stays out of the model.
     assert_eq!(
         paragraph_texts(imported.document()),
-        [
-            "styled heading",
-            "list link text",
-            "cell",
-            "commented text",
-            "tail",
-        ]
+        ["styled heading", "list link text", "cell", "tail"]
     );
 }
 
@@ -957,8 +955,8 @@ fn editing_text_keeps_every_read_only_structure_verbatim() {
         .unwrap();
     editor
         .replace(
-            TextRange::new(TextPosition::new(3, 0), TextPosition::new(3, 14)),
-            "COMMENTED TEXT",
+            TextRange::new(TextPosition::new(3, 0), TextPosition::new(3, 4)),
+            "TAIL",
         )
         .unwrap();
     imported.replace_document(editor.into_document());
@@ -971,7 +969,7 @@ fn editing_text_keeps_every_read_only_structure_verbatim() {
         &output_package,
         &[
             ("<w:t>styled heading</w:t>", "<w:t>STYLED HEADING</w:t>"),
-            ("<w:t>commented text</w:t>", "<w:t>COMMENTED TEXT</w:t>"),
+            ("<w:t>tail</w:t>", "<w:t>TAIL</w:t>"),
         ],
     );
 
@@ -1004,13 +1002,7 @@ fn editing_text_keeps_every_read_only_structure_verbatim() {
     let reopened = import_docx(Cursor::new(output_package)).unwrap();
     assert_eq!(
         paragraph_texts(reopened.document()),
-        [
-            "STYLED HEADING",
-            "list link text",
-            "cell",
-            "COMMENTED TEXT",
-            "tail"
-        ]
+        ["STYLED HEADING", "list link text", "cell", "TAIL"]
     );
     // The capability list of the produced package is unchanged.
     assert_eq!(capability_ids(&reopened), capability_ids(&imported));
@@ -2540,9 +2532,9 @@ fn part_relationships_path(main_part: &str) -> String {
 }
 
 /// Builds a package whose main part relationships declare `relationships`
-/// (`(id, kind, target)`, where `kind` is `"header"`, `"footer"`, `"footnotes"`
-/// or `"endnotes"`) and whose content types and archive contain `parts`
-/// (`(part name, content type, contents)`).
+/// (`(id, kind, target)`, where `kind` is `"header"`, `"footer"`, `"footnotes"`,
+/// `"endnotes"` or `"comments"`) and whose content types and archive contain
+/// `parts` (`(part name, content type, contents)`).
 fn build_header_footer_package(
     main_part: &str,
     main_document: &str,
@@ -2571,6 +2563,7 @@ fn build_header_footer_package(
             "footer" => FOOTER_RELATIONSHIP_TYPE,
             "footnotes" => FOOTNOTES_RELATIONSHIP_TYPE,
             "endnotes" => ENDNOTES_RELATIONSHIP_TYPE,
+            "comments" => COMMENTS_RELATIONSHIP_TYPE,
             other => panic!("unknown relationship kind {other}"),
         };
         main_relationships.push_str(&format!(
@@ -2650,6 +2643,7 @@ fn paragraph_location_fragments(imported: &ImportedDocx) -> Vec<String> {
             ParagraphLocation::Footer { part, kind } => format!("footer {part} {kind:?}"),
             ParagraphLocation::Footnote { part, id } => format!("footnote {part} {id}"),
             ParagraphLocation::Endnote { part, id } => format!("endnote {part} {id}"),
+            ParagraphLocation::Comment { part, id } => format!("comment {part} {id}"),
             _ => "unknown".to_owned(),
         })
         .collect()
@@ -4474,6 +4468,917 @@ fn writing_a_notes_import_as_new_docx_keeps_only_body_paragraphs() {
         paragraph_texts(reopened.document()),
         ["body text", "note body"],
         "note paragraphs must not leak into the new body"
+    );
+    assert!(
+        reopened
+            .paragraph_locations()
+            .iter()
+            .all(|location| matches!(location, ParagraphLocation::Body))
+    );
+}
+
+// --- Workflow G, tranche 6: comment text ---
+
+const COMMENTS_RELATIONSHIP_TYPE: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments";
+
+fn comments_xml(comments: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:comments xmlns:w="{W_NS}" xmlns:r="{R_NS}">{comments}</w:comments>"#
+    )
+}
+
+/// One `w:comment` with stable metadata around `body`.
+fn comment_element(id: &str, body: &str) -> String {
+    format!(
+        r#"<w:comment w:id="{id}" w:author="Alice" w:date="2026-01-02T03:04:05Z" w:initials="A">{body}</w:comment>"#
+    )
+}
+
+/// The standard metadata attributes of [`comment_element`].
+fn comment_open_tag(id: &str) -> String {
+    format!(
+        r#"<w:comment w:id="{id}" w:author="Alice" w:date="2026-01-02T03:04:05Z" w:initials="A">"#
+    )
+}
+
+/// A body paragraph whose text is surrounded by comment anchors and ends with a
+/// comment reference run.
+fn body_with_comment(text: &str, id: &str) -> String {
+    format!(
+        r#"<w:p><w:commentRangeStart w:id="{id}"/><w:r><w:t>{text}</w:t></w:r><w:commentRangeEnd w:id="{id}"/><w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:commentReference w:id="{id}"/></w:r></w:p>"#
+    )
+}
+
+/// Builds a package whose main part relationships may declare a comments part.
+fn build_comments_package(
+    main_document: &str,
+    relationships: &[(&str, &str, &str)],
+    parts: &[(&str, &str, &[u8])],
+) -> Vec<u8> {
+    build_notes_package(main_document, relationships, parts)
+}
+
+#[test]
+fn comment_text_is_editable_and_only_the_comments_part_changes() {
+    let main = header_footer_main_document(
+        &format!(
+            "{}{}{}",
+            simple_paragraph("body text"),
+            body_with_comment("commented body", "0"),
+            body_with_note_reference("note body", "footnoteReference", "1")
+        ),
+        concat!(
+            r#"<w:headerReference w:type="default" r:id="rId3"/>"#,
+            r#"<w:footerReference w:type="default" r:id="rId4"/>"#,
+        ),
+    );
+    let header = header_xml(&simple_paragraph("header text"));
+    let footer = footer_xml(&simple_paragraph("footer text"));
+    let footnotes = footnotes_xml(&format!(
+        "{}{}",
+        standard_special_notes("footnote"),
+        note_element("footnote", "1", "note text")
+    ));
+    let comments = comments_xml(&comment_element("0", &simple_paragraph("comment text")));
+    let source_package = build_comments_package(
+        &main,
+        &[
+            ("rId3", "header", "header1.xml"),
+            ("rId4", "footer", "footer1.xml"),
+            ("rId5", "footnotes", "footnotes.xml"),
+            ("rId6", "comments", "comments.xml"),
+        ],
+        &[
+            ("word/header1.xml", HEADER_CONTENT_TYPE, header.as_bytes()),
+            ("word/footer1.xml", FOOTER_CONTENT_TYPE, footer.as_bytes()),
+            (
+                "word/footnotes.xml",
+                FOOTNOTES_CONTENT_TYPE,
+                footnotes.as_bytes(),
+            ),
+            (
+                "word/comments.xml",
+                COMMENTS_CONTENT_TYPE,
+                comments.as_bytes(),
+            ),
+        ],
+    );
+    let source_entries = read_entries(&source_package);
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        [
+            "body text",
+            "commented body",
+            "note body",
+            "header text",
+            "footer text",
+            "note text",
+            "comment text"
+        ],
+        "comment paragraphs follow body, header, footer and note paragraphs"
+    );
+    assert_eq!(
+        paragraph_location_fragments(&imported),
+        [
+            "body",
+            "body",
+            "body",
+            "header word/header1.xml Default",
+            "footer word/footer1.xml Default",
+            "footnote word/footnotes.xml 1",
+            "comment word/comments.xml 0"
+        ]
+    );
+    assert!(
+        imported.warnings().is_empty(),
+        "{}",
+        warnings_text(&imported)
+    );
+    let capability = capability_of(&imported, CapabilityId::Comments);
+    assert_eq!(capability.state(), CapabilityState::Editable);
+    for fragment in [
+        "comment paragraph text is editable",
+        "authors, dates and initials",
+        "preserved byte-for-byte",
+        "editing comment metadata are not supported",
+    ] {
+        assert!(
+            capability.message().contains(fragment),
+            "{fragment} missing from {}",
+            capability.message()
+        );
+    }
+
+    let mut editor = Editor::new(imported.document().clone());
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(6, 0), TextPosition::new(6, 12)),
+            "COMMENT TEXT",
+        )
+        .unwrap();
+    imported.replace_document(editor.into_document());
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_expected_part_changes(
+        &source_package,
+        &output_package,
+        &[(
+            "word/comments.xml",
+            &[("<w:t>comment text</w:t>", "<w:t>COMMENT TEXT</w:t>")],
+        )],
+    );
+
+    let output_entries = read_entries(&output_package);
+    for name in [
+        "word/document.xml",
+        "word/header1.xml",
+        "word/footer1.xml",
+        "word/footnotes.xml",
+        "word/_rels/document.xml.rels",
+        "[Content_Types].xml",
+    ] {
+        assert_eq!(
+            sha256_hex(entry(&output_entries, name)),
+            sha256_hex(entry(&source_entries, name)),
+            "part {name} changed during a comment-only edit"
+        );
+    }
+    let output_comments = String::from_utf8(entry(&output_entries, "word/comments.xml").to_vec())
+        .expect("the comments part is UTF-8");
+    assert!(
+        output_comments.contains(&comment_open_tag("0")),
+        "the comment id or metadata changed: {output_comments}"
+    );
+    let output_main =
+        String::from_utf8(entry(&output_entries, "word/document.xml").to_vec()).unwrap();
+    for preserved in [
+        r#"<w:commentRangeStart w:id="0"/>"#,
+        r#"<w:commentRangeEnd w:id="0"/>"#,
+        r#"<w:commentReference w:id="0"/>"#,
+    ] {
+        assert!(
+            output_main.contains(preserved),
+            "comment anchor or reference lost: {preserved}\n{output_main}"
+        );
+    }
+
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        [
+            "body text",
+            "commented body",
+            "note body",
+            "header text",
+            "footer text",
+            "note text",
+            "COMMENT TEXT"
+        ]
+    );
+    assert_eq!(
+        capability_of(&reopened, CapabilityId::Comments).state(),
+        CapabilityState::Editable
+    );
+}
+
+#[test]
+fn two_comments_can_be_edited_in_one_save() {
+    let main = notes_main_document(&format!(
+        "{}{}",
+        body_with_comment("first body", "0"),
+        body_with_comment("second body", "1")
+    ));
+    let comments = comments_xml(&format!(
+        "{}{}",
+        comment_element("0", &simple_paragraph("first comment")),
+        comment_element("1", &simple_paragraph("second comment"))
+    ));
+    let source_package = build_comments_package(
+        &main,
+        &[("rId6", "comments", "comments.xml")],
+        &[(
+            "word/comments.xml",
+            COMMENTS_CONTENT_TYPE,
+            comments.as_bytes(),
+        )],
+    );
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        [
+            "first body",
+            "second body",
+            "first comment",
+            "second comment"
+        ],
+        "both comments contribute their paragraphs in comment order"
+    );
+
+    imported.document_mut().paragraphs_mut()[2].push_text(" edited");
+    imported.document_mut().paragraphs_mut()[3].push_text(" edited too");
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    assert_expected_part_changes(
+        &source_package,
+        &output.into_inner(),
+        &[(
+            "word/comments.xml",
+            &[
+                (
+                    "<w:t>first comment</w:t>",
+                    "<w:t>first comment edited</w:t>",
+                ),
+                (
+                    "<w:t>second comment</w:t>",
+                    "<w:t>second comment edited too</w:t>",
+                ),
+            ],
+        )],
+    );
+}
+
+#[test]
+fn a_body_comment_reference_stays_editable_and_keeps_its_bytes() {
+    let reference = concat!(
+        r#"<w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr>"#,
+        r#"<w:commentReference w:id="2"/></w:r>"#,
+    );
+    let main = notes_main_document(&format!(
+        r#"<w:p><w:commentRangeStart w:id="2"/><w:r><w:t>body text</w:t></w:r><w:commentRangeEnd w:id="2"/>{reference}</w:p>"#
+    ));
+    let comments = comments_xml(&comment_element("2", &simple_paragraph("comment text")));
+    let source_package = build_comments_package(
+        &main,
+        &[("rId6", "comments", "comments.xml")],
+        &[(
+            "word/comments.xml",
+            COMMENTS_CONTENT_TYPE,
+            comments.as_bytes(),
+        )],
+    );
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["body text", "comment text"],
+        "a comment reference no longer keeps its paragraph out of the model"
+    );
+    assert!(
+        !warnings_text(&imported).contains("comment reference"),
+        "{}",
+        warnings_text(&imported)
+    );
+
+    let mut editor = Editor::new(imported.document().clone());
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(0, 0), TextPosition::new(0, 9)),
+            "BODY TEXT",
+        )
+        .unwrap();
+    imported.replace_document(editor.into_document());
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_expected_part_changes(
+        &source_package,
+        &output_package,
+        &[(
+            "word/document.xml",
+            &[("<w:t>body text</w:t>", "<w:t>BODY TEXT</w:t>")],
+        )],
+    );
+    let output_entries = read_entries(&output_package);
+    let output_main =
+        String::from_utf8(entry(&output_entries, "word/document.xml").to_vec()).unwrap();
+    assert!(
+        output_main.contains(reference),
+        "the comment reference bytes changed: {output_main}"
+    );
+    let output_comments = String::from_utf8(entry(&output_entries, "word/comments.xml").to_vec())
+        .expect("the comments part is UTF-8");
+    assert!(
+        output_comments.contains(&comment_open_tag("2")),
+        "the comment author, date or initials changed: {output_comments}"
+    );
+}
+
+#[test]
+fn comment_anchors_spanning_paragraphs_stay_editable_and_keep_their_bytes() {
+    let main = notes_main_document(concat!(
+        r#"<w:p><w:commentRangeStart w:id="5"/><w:r><w:t>first </w:t></w:r><w:r><w:t>part</w:t></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t>second part</w:t></w:r><w:commentRangeEnd w:id="5"/>"#,
+        r#"<w:r><w:commentReference w:id="5"/></w:r></w:p>"#,
+    ));
+    let comments = comments_xml(&comment_element("5", &simple_paragraph("comment text")));
+    let source_package = build_comments_package(
+        &main,
+        &[("rId6", "comments", "comments.xml")],
+        &[(
+            "word/comments.xml",
+            COMMENTS_CONTENT_TYPE,
+            comments.as_bytes(),
+        )],
+    );
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["first part", "second part", "comment text"],
+        "anchors spanning runs and paragraphs keep both paragraphs editable"
+    );
+
+    imported.document_mut().paragraphs_mut()[0].push_text(" edited");
+    imported.document_mut().paragraphs_mut()[1].push_text(" edited");
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_expected_part_changes(
+        &source_package,
+        &output_package,
+        &[(
+            "word/document.xml",
+            &[
+                ("<w:t>part</w:t>", "<w:t>part edited</w:t>"),
+                ("<w:t>second part</w:t>", "<w:t>second part edited</w:t>"),
+            ],
+        )],
+    );
+    let output_main =
+        String::from_utf8(entry(&read_entries(&output_package), "word/document.xml").to_vec())
+            .unwrap();
+    for preserved in [
+        r#"<w:commentRangeStart w:id="5"/>"#,
+        r#"<w:commentRangeEnd w:id="5"/>"#,
+        r#"<w:commentReference w:id="5"/>"#,
+    ] {
+        assert!(
+            output_main.contains(preserved),
+            "cross-paragraph comment anchor lost: {preserved}\n{output_main}"
+        );
+    }
+}
+
+#[test]
+fn a_declared_but_unreferenced_comments_part_does_not_add_paragraphs() {
+    let main = notes_main_document(&simple_paragraph("body text"));
+    let comments = comments_xml(&comment_element("0", &simple_paragraph("unused comment")));
+    let source_package = build_comments_package(
+        &main,
+        &[("rId6", "comments", "comments.xml")],
+        &[(
+            "word/comments.xml",
+            COMMENTS_CONTENT_TYPE,
+            comments.as_bytes(),
+        )],
+    );
+
+    let imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["body text"],
+        "a comments part the body never references does not inflate the model"
+    );
+    let capability = capability_of(&imported, CapabilityId::Comments);
+    assert_eq!(
+        capability.state(),
+        CapabilityState::PreservedReadOnly,
+        "the comments part is still detected, but stays read-only"
+    );
+    assert!(
+        capability.message().contains("preserved verbatim"),
+        "{}",
+        capability.message()
+    );
+    assert!(
+        warnings_text(&imported).contains("comment text is preserved unchanged"),
+        "{}",
+        warnings_text(&imported)
+    );
+    assert_unchanged_save_keeps_every_part(&source_package);
+}
+
+#[test]
+fn a_missing_comments_part_keeps_reference_paragraphs_read_only() {
+    let main = notes_main_document(&format!(
+        "{}{}",
+        simple_paragraph("plain body"),
+        body_with_comment("commented body", "0")
+    ));
+    // The relationship is declared, but the archive has no comments part.
+    let source_package =
+        build_comments_package(&main, &[("rId6", "comments", "comments.xml")], &[]);
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["plain body"],
+        "without the comments part a reference keeps its paragraph read-only"
+    );
+    let warnings = warnings_text(&imported);
+    assert!(
+        warnings.contains("comments part /word/comments.xml is not usable"),
+        "{warnings}"
+    );
+    assert!(
+        warnings.contains("contains a comment reference (<w:commentReference>)"),
+        "{warnings}"
+    );
+    let capability = capability_of(&imported, CapabilityId::Comments);
+    assert_eq!(capability.state(), CapabilityState::PreservedReadOnly);
+    assert!(!capability.state().is_editable());
+
+    imported.document_mut().paragraphs_mut()[0].push_text(" edited");
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    assert_expected_part_changes(
+        &source_package,
+        &output.into_inner(),
+        &[(
+            "word/document.xml",
+            &[("<w:t>plain body</w:t>", "<w:t>plain body edited</w:t>")],
+        )],
+    );
+}
+
+#[test]
+fn a_comment_reference_without_a_relationship_keeps_the_model_read_only() {
+    let main = notes_main_document(&body_with_comment("commented body", "0"));
+    // The part is declared and present, but no relationship points at it.
+    let comments = comments_xml(&comment_element("0", &simple_paragraph("comment text")));
+    let source_package = build_comments_package(
+        &main,
+        &[],
+        &[(
+            "word/comments.xml",
+            COMMENTS_CONTENT_TYPE,
+            comments.as_bytes(),
+        )],
+    );
+
+    let imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        Vec::<String>::new(),
+        "without a resolvable comments part the reference paragraph stays read-only"
+    );
+    let warnings = warnings_text(&imported);
+    assert!(
+        warnings.contains("has no comments relationship"),
+        "{warnings}"
+    );
+    assert_eq!(
+        capability_of(&imported, CapabilityId::Comments).state(),
+        CapabilityState::PreservedReadOnly
+    );
+    assert_unchanged_save_keeps_every_part(&source_package);
+}
+
+#[test]
+fn a_comment_paragraph_with_a_field_stays_read_only_next_to_an_editable_sibling() {
+    let main = notes_main_document(&body_with_comment("commented body", "1"));
+    let field_comment = comment_element(
+        "1",
+        concat!(
+            r#"<w:p><w:r><w:t>Page </w:t></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#,
+            r#"<w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+            r#"<w:p><w:r><w:t>sibling comment text</w:t></w:r></w:p>"#,
+        ),
+    );
+    let comments = comments_xml(&field_comment);
+    let source_package = build_comments_package(
+        &main,
+        &[("rId6", "comments", "comments.xml")],
+        &[(
+            "word/comments.xml",
+            COMMENTS_CONTENT_TYPE,
+            comments.as_bytes(),
+        )],
+    );
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["commented body", "sibling comment text"],
+        "the field paragraph stays out of the model, its sibling does not"
+    );
+    let warnings = warnings_text(&imported);
+    assert!(
+        warnings.contains("comment paragraph 1 contains a field (<w:fldChar>)"),
+        "{warnings}"
+    );
+    assert_eq!(
+        capability_of(&imported, CapabilityId::Comments).state(),
+        CapabilityState::Editable,
+        "the rest of the comments part stays editable"
+    );
+
+    imported.document_mut().paragraphs_mut()[1].push_text(" edited");
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_expected_part_changes(
+        &source_package,
+        &output_package,
+        &[(
+            "word/comments.xml",
+            &[(
+                "<w:t>sibling comment text</w:t>",
+                "<w:t>sibling comment text edited</w:t>",
+            )],
+        )],
+    );
+    let output_comments =
+        String::from_utf8(entry(&read_entries(&output_package), "word/comments.xml").to_vec())
+            .unwrap();
+    assert!(
+        output_comments.contains(r#"<w:instrText xml:space="preserve"> PAGE </w:instrText>"#),
+        "the field instruction was rewritten: {output_comments}"
+    );
+}
+
+#[test]
+fn a_comment_with_a_table_is_editable_and_keeps_the_table_bytes() {
+    let main = notes_main_document(&body_with_comment("commented body", "0"));
+    let table_comment = comment_element(
+        "0",
+        concat!(
+            r#"<w:p><w:r><w:t>comment text</w:t></w:r></w:p>"#,
+            r#"<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/></w:tblPr>"#,
+            r#"<w:tblGrid><w:gridCol w:w="4680"/></w:tblGrid>"#,
+            r#"<w:tr><w:tc><w:p><w:r><w:t>comment cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+        ),
+    );
+    let comments = comments_xml(&table_comment);
+    let source_package = build_comments_package(
+        &main,
+        &[("rId6", "comments", "comments.xml")],
+        &[(
+            "word/comments.xml",
+            COMMENTS_CONTENT_TYPE,
+            comments.as_bytes(),
+        )],
+    );
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["commented body", "comment text", "comment cell"],
+        "a table inside a comment follows the shared table rules"
+    );
+
+    imported.document_mut().paragraphs_mut()[2].push_text(" edited");
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_expected_part_changes(
+        &source_package,
+        &output_package,
+        &[(
+            "word/comments.xml",
+            &[("<w:t>comment cell</w:t>", "<w:t>comment cell edited</w:t>")],
+        )],
+    );
+    let output_comments =
+        String::from_utf8(entry(&read_entries(&output_package), "word/comments.xml").to_vec())
+            .unwrap();
+    for fragment in [
+        r#"<w:tblStyle w:val="TableGrid"/>"#,
+        r#"<w:tblGrid><w:gridCol w:w="4680"/></w:tblGrid>"#,
+    ] {
+        assert!(
+            output_comments.contains(fragment),
+            "comment table structure {fragment} was lost: {output_comments}"
+        );
+    }
+}
+
+#[test]
+fn a_comment_with_a_content_control_is_preserved_whole_and_warned() {
+    let main = notes_main_document(&format!(
+        "{}{}",
+        body_with_comment("first body", "0"),
+        body_with_comment("second body", "1")
+    ));
+    let control_comment = comment_element(
+        "0",
+        concat!(
+            r#"<w:sdt><w:sdtContent>"#,
+            r#"<w:p><w:r><w:t>wrapped comment</w:t></w:r></w:p>"#,
+            r#"</w:sdtContent></w:sdt>"#,
+        ),
+    );
+    let comments = comments_xml(&format!(
+        "{}{}",
+        control_comment,
+        comment_element("1", &simple_paragraph("second comment"))
+    ));
+    let source_package = build_comments_package(
+        &main,
+        &[("rId6", "comments", "comments.xml")],
+        &[(
+            "word/comments.xml",
+            COMMENTS_CONTENT_TYPE,
+            comments.as_bytes(),
+        )],
+    );
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["first body", "second body", "second comment"],
+        "a comment that cannot be traversed is preserved whole"
+    );
+    let warnings = warnings_text(&imported);
+    assert!(
+        warnings.contains("comment 0 contains a content control (<w:sdt>)")
+            && warnings.contains("the whole comment is preserved"),
+        "{warnings}"
+    );
+
+    imported.document_mut().paragraphs_mut()[2].push_text(" edited");
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    assert_expected_part_changes(
+        &source_package,
+        &output.into_inner(),
+        &[(
+            "word/comments.xml",
+            &[(
+                "<w:t>second comment</w:t>",
+                "<w:t>second comment edited</w:t>",
+            )],
+        )],
+    );
+}
+
+#[test]
+fn paragraph_locations_label_comment_paragraphs() {
+    let main = header_footer_main_document(
+        &format!(
+            "{}{}",
+            simple_paragraph("body one"),
+            body_with_comment("body two", "3")
+        ),
+        r#"<w:headerReference w:type="default" r:id="rId3"/>"#,
+    );
+    let header = header_xml(&simple_paragraph("header text"));
+    let comments = comments_xml(&format!(
+        "{}{}",
+        comment_element("3", &simple_paragraph("first comment paragraph")),
+        comment_element("4", &simple_paragraph("second comment"))
+    ));
+    let source_package = build_comments_package(
+        &main,
+        &[
+            ("rId3", "header", "header1.xml"),
+            ("rId6", "comments", "comments.xml"),
+        ],
+        &[
+            ("word/header1.xml", HEADER_CONTENT_TYPE, header.as_bytes()),
+            (
+                "word/comments.xml",
+                COMMENTS_CONTENT_TYPE,
+                comments.as_bytes(),
+            ),
+        ],
+    );
+
+    let imported = import_docx(Cursor::new(source_package)).unwrap();
+    assert_eq!(
+        imported.paragraph_locations().len(),
+        imported.document().paragraphs().len(),
+        "paragraph locations are aligned with the model"
+    );
+    assert_eq!(
+        paragraph_location_fragments(&imported),
+        [
+            "body",
+            "body",
+            "header word/header1.xml Default",
+            "comment word/comments.xml 3",
+            "comment word/comments.xml 4",
+        ]
+    );
+    assert!(matches!(
+        &imported.paragraph_locations()[3],
+        ParagraphLocation::Comment { part, id } if part == "word/comments.xml" && id == "3"
+    ));
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        [
+            "body one",
+            "body two",
+            "header text",
+            "first comment paragraph",
+            "second comment"
+        ]
+    );
+}
+
+#[test]
+fn undo_and_redo_inside_a_comment_paragraph_save_the_correct_text() {
+    let main = notes_main_document(&body_with_comment("body text", "0"));
+    let comments = comments_xml(&comment_element("0", &simple_paragraph("comment first")));
+    let source_package = build_comments_package(
+        &main,
+        &[("rId6", "comments", "comments.xml")],
+        &[(
+            "word/comments.xml",
+            COMMENTS_CONTENT_TYPE,
+            comments.as_bytes(),
+        )],
+    );
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    let mut editor = Editor::new(imported.document().clone());
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(1, 0), TextPosition::new(1, 13)),
+            "COMMENT FIRST",
+        )
+        .unwrap();
+    editor.undo().expect("the comment edit is undoable");
+    assert_eq!(
+        paragraph_texts(editor.document())[1],
+        "comment first",
+        "undo restores the original comment text"
+    );
+    editor.redo().expect("the comment edit is redoable");
+    assert_eq!(paragraph_texts(editor.document())[1], "COMMENT FIRST");
+    imported.replace_document(editor.into_document());
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_expected_part_changes(
+        &source_package,
+        &output_package,
+        &[(
+            "word/comments.xml",
+            &[("<w:t>comment first</w:t>", "<w:t>COMMENT FIRST</w:t>")],
+        )],
+    );
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["body text", "COMMENT FIRST"]
+    );
+}
+
+#[test]
+fn adding_a_comment_paragraph_is_rejected_with_unsupported_fidelity_edit() {
+    let directory = tempfile::tempdir().unwrap();
+    let output_path = directory.path().join("rejected-comment.docx");
+    let main = notes_main_document(&body_with_comment("body text", "0"));
+    let comments = comments_xml(&comment_element("0", &simple_paragraph("comment text")));
+    let source_package = build_comments_package(
+        &main,
+        &[("rId6", "comments", "comments.xml")],
+        &[(
+            "word/comments.xml",
+            COMMENTS_CONTENT_TYPE,
+            comments.as_bytes(),
+        )],
+    );
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(imported.document().paragraphs().len(), 2);
+
+    imported.document_mut().push_empty_paragraph();
+    let error = imported.write_fidelity_copy_file(&output_path).unwrap_err();
+    assert!(
+        matches!(error, DocxError::UnsupportedFidelityEdit(_)),
+        "{error:?}"
+    );
+    assert!(!output_path.exists());
+
+    // Removing a comment paragraph is rejected by the same paragraph-count check.
+    let mut imported = import_docx(Cursor::new(source_package)).unwrap();
+    imported.document_mut().paragraphs_mut().pop();
+    let error = imported
+        .write_fidelity_copy(&mut Cursor::new(Vec::new()))
+        .unwrap_err();
+    assert!(
+        matches!(error, DocxError::UnsupportedFidelityEdit(_)),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn an_unchanged_save_of_a_comments_package_is_byte_identical() {
+    let main = header_footer_main_document(
+        &format!(
+            "{}{}",
+            simple_paragraph("body text"),
+            body_with_comment("commented body", "0")
+        ),
+        r#"<w:headerReference w:type="default" r:id="rId3"/>"#,
+    );
+    let header = header_xml(&simple_paragraph("header text"));
+    // Pretty-printed like a Word part, with whitespace between the comments.
+    let comments = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:comments xmlns:w=\"{W_NS}\" xmlns:r=\"{R_NS}\">\n  {}\n  {}\n</w:comments>",
+        comment_element("0", &simple_paragraph("comment text")),
+        comment_element("1", &simple_paragraph("second comment"))
+    );
+    let source_package = build_comments_package(
+        &main,
+        &[
+            ("rId3", "header", "header1.xml"),
+            ("rId6", "comments", "comments.xml"),
+        ],
+        &[
+            ("word/header1.xml", HEADER_CONTENT_TYPE, header.as_bytes()),
+            (
+                "word/comments.xml",
+                COMMENTS_CONTENT_TYPE,
+                comments.as_bytes(),
+            ),
+        ],
+    );
+    assert_unchanged_save_keeps_every_part(&source_package);
+}
+
+#[test]
+fn writing_a_comments_import_as_new_docx_keeps_only_body_paragraphs() {
+    let main = notes_main_document(&format!(
+        "{}{}",
+        simple_paragraph("body text"),
+        body_with_comment("commented body", "0")
+    ));
+    let comments = comments_xml(&comment_element("0", &simple_paragraph("comment text")));
+    let source_package = build_comments_package(
+        &main,
+        &[("rId6", "comments", "comments.xml")],
+        &[(
+            "word/comments.xml",
+            COMMENTS_CONTENT_TYPE,
+            comments.as_bytes(),
+        )],
+    );
+    let imported = import_docx(Cursor::new(source_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["body text", "commented body", "comment text"]
+    );
+
+    let directory = tempfile::tempdir().unwrap();
+    let target = directory.path().join("new.docx");
+    imported.write_as_new_docx(&target).unwrap();
+
+    let reopened = import_docx_file(&target).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["body text", "commented body"],
+        "comment paragraphs must not leak into the new body"
     );
     assert!(
         reopened

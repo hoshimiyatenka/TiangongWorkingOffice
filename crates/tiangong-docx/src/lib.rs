@@ -32,12 +32,13 @@
 //! from, because the package is held in memory.
 //!
 //! Regions that cannot be written back reliably (fields, tracked revisions,
-//! drawings, equations, note references) are preserved verbatim but reported
-//! through [`ImportedDocx::warnings`], together with XML digital signatures,
-//! which any rewrite invalidates. Hyperlink markup, bookmark markers, comment
-//! anchors, list numbering and table structure are preserved byte-for-byte
-//! while their text — the link text, the text inside and around bookmark
-//! ranges, list paragraph text, and table cell paragraph text — stays editable.
+//! drawings, equations, note and comment references) are preserved verbatim but
+//! reported through [`ImportedDocx::warnings`], together with XML digital
+//! signatures, which any rewrite invalidates. Hyperlink markup, bookmark
+//! markers, comment anchors, list numbering and table structure are preserved
+//! byte-for-byte while their text — the link text, the text inside and around
+//! bookmark ranges, list paragraph text, and table cell paragraph text — stays
+//! editable.
 //! A table cell paragraph is one model paragraph per document paragraph and is
 //! addressed by its position in document order; its `w:pPr`/`w:rPr` and the
 //! whole table markup around it are copied verbatim.
@@ -50,6 +51,13 @@
 //! byte mapping, so a save rewrites only the text nodes of the parts that
 //! changed and raw-copies the rest, and a part referenced by several sections is
 //! imported and written exactly once.
+//!
+//! Tranche 5 added the referenced footnotes and endnotes parts and tranche 6 the
+//! referenced comments part, appended after the header/footer paragraphs in the
+//! order body, headers, footers, footnotes, endnotes, comments. Comment text is
+//! editable while the comment anchors, comment references and the `w:id`,
+//! `w:author`, `w:date` and `w:initials` metadata of every `w:comment` stay
+//! byte-identical.
 //!
 //! [`ImportedDocx::capabilities`] is the structured view of that editable
 //! scope: each optional structure has a stable [`CapabilityId`], a
