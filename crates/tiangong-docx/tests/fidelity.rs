@@ -9,8 +9,8 @@ use std::io::{Cursor, Read, Write};
 
 use sha2::{Digest, Sha256};
 use tiangong_docx::{
-    Capability, CapabilityId, CapabilityState, DocxError, Editor, ImportedDocx, TextPosition,
-    TextRange, import_docx, import_docx_file,
+    Capability, CapabilityId, CapabilityState, DocxError, Editor, HeaderFooterKind, ImportedDocx,
+    ParagraphLocation, TextPosition, TextRange, import_docx, import_docx_file,
 };
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -2498,4 +2498,953 @@ fn undo_and_redo_inside_a_table_paragraph_save_the_correct_text() {
         paragraph_texts(reopened.document()),
         ["left upper", "RIGHT UPPER", "left lower", "right lower"]
     );
+}
+
+// --- Workflow G, tranche 4: header and footer text ---
+
+const HEADER_RELATIONSHIP_TYPE: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header";
+const FOOTER_RELATIONSHIP_TYPE: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer";
+
+/// A main document whose only section carries `sect_pr` and whose body is
+/// `body`.
+fn header_footer_main_document(body: &str, sect_pr: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="{W_NS}" xmlns:r="{R_NS}"><w:body>{body}<w:sectPr>{sect_pr}</w:sectPr></w:body></w:document>"#
+    )
+}
+
+fn header_xml(paragraphs: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr xmlns:w="{W_NS}" xmlns:r="{R_NS}">{paragraphs}</w:hdr>"#
+    )
+}
+
+fn footer_xml(paragraphs: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:ftr xmlns:w="{W_NS}" xmlns:r="{R_NS}">{paragraphs}</w:ftr>"#
+    )
+}
+
+fn simple_paragraph(text: &str) -> String {
+    format!(r#"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"#)
+}
+
+/// Returns the relationship part name that belongs to `main_part`.
+fn part_relationships_path(main_part: &str) -> String {
+    match main_part.rsplit_once('/') {
+        Some((directory, file)) => format!("{directory}/_rels/{file}.rels"),
+        None => format!("_rels/{main_part}.rels"),
+    }
+}
+
+/// Builds a package whose main part relationships declare `relationships`
+/// (`(id, "header" | "footer", target)`) and whose content types and archive
+/// contain `parts` (`(part name, content type, contents)`).
+fn build_header_footer_package(
+    main_part: &str,
+    main_document: &str,
+    relationships: &[(&str, &str, &str)],
+    parts: &[(&str, &str, &[u8])],
+) -> Vec<u8> {
+    let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut part_overrides = String::new();
+    for (name, content_type, _) in parts {
+        part_overrides.push_str(&format!(
+            r#"<Override PartName="/{name}" ContentType="{content_type}"/>"#
+        ));
+    }
+    let content_types = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/{main_part}" ContentType="{MAIN_CONTENT_TYPE}"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>{part_overrides}</Types>"#
+    );
+    let root_relationships = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{OFFICE_DOCUMENT_RELATIONSHIP}" Target="{main_part}"/></Relationships>"#
+    );
+    let mut main_relationships = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#,
+    );
+    for (id, kind, target) in relationships {
+        let relationship_type = match *kind {
+            "header" => HEADER_RELATIONSHIP_TYPE,
+            "footer" => FOOTER_RELATIONSHIP_TYPE,
+            other => panic!("unknown relationship kind {other}"),
+        };
+        main_relationships.push_str(&format!(
+            r#"<Relationship Id="{id}" Type="{relationship_type}" Target="{target}"/>"#
+        ));
+    }
+    main_relationships.push_str("</Relationships>");
+    let styles = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><w:styles xmlns:w="{W_NS}"><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style></w:styles>"#
+    );
+
+    zip_part(
+        &mut archive,
+        "[Content_Types].xml",
+        content_types.as_bytes(),
+    );
+    zip_part(&mut archive, "_rels/.rels", root_relationships.as_bytes());
+    zip_part(&mut archive, main_part, main_document.as_bytes());
+    zip_part(
+        &mut archive,
+        &part_relationships_path(main_part),
+        main_relationships.as_bytes(),
+    );
+    zip_part(&mut archive, "word/styles.xml", styles.as_bytes());
+    for (name, _, contents) in parts {
+        zip_part(&mut archive, name, contents);
+    }
+    archive.finish().unwrap().into_inner()
+}
+
+/// Asserts that every part equals the source part after applying exactly the
+/// given text-node replacements, and that parts without a change are
+/// byte-identical. `changes` is `(part name, replacements)`.
+fn assert_expected_part_changes(
+    source_package: &[u8],
+    output_package: &[u8],
+    changes: &[(&str, &[(&str, &str)])],
+) {
+    let source_entries = read_entries(source_package);
+    let output_entries = read_entries(output_package);
+    assert_eq!(
+        entry_names(&output_entries),
+        entry_names(&source_entries),
+        "the fidelity copy added or removed package parts"
+    );
+    for (name, contents) in &source_entries {
+        let expected = match changes.iter().find(|(part, _)| part == name) {
+            Some((_, replacements)) => {
+                let mut text = String::from_utf8(contents.clone())
+                    .unwrap_or_else(|_| panic!("part {name} is not UTF-8"));
+                for (old, new) in *replacements {
+                    assert!(
+                        text.contains(old),
+                        "fixture text {old:?} is missing from {name}"
+                    );
+                    text = text.replacen(old, new, 1);
+                }
+                text.into_bytes()
+            }
+            None => contents.clone(),
+        };
+        assert_eq!(
+            entry(&output_entries, name),
+            expected.as_slice(),
+            "part {name} changed outside the expected text nodes"
+        );
+    }
+}
+
+fn paragraph_location_fragments(imported: &ImportedDocx) -> Vec<String> {
+    imported
+        .paragraph_locations()
+        .iter()
+        .map(|location| match location {
+            ParagraphLocation::Body => "body".to_owned(),
+            ParagraphLocation::Header { part, kind } => format!("header {part} {kind:?}"),
+            ParagraphLocation::Footer { part, kind } => format!("footer {part} {kind:?}"),
+            _ => "unknown".to_owned(),
+        })
+        .collect()
+}
+
+#[test]
+fn header_text_is_editable_and_only_the_header_part_changes() {
+    let main = header_footer_main_document(
+        &simple_paragraph("body text"),
+        r#"<w:headerReference w:type="default" r:id="rId3"/><w:footerReference w:type="default" r:id="rId4"/>"#,
+    );
+    let header = header_xml(
+        r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>header text</w:t></w:r></w:p>"#,
+    );
+    let footer = footer_xml(&simple_paragraph("footer text"));
+    let source_package = build_header_footer_package(
+        "word/document.xml",
+        &main,
+        &[
+            ("rId3", "header", "header1.xml"),
+            ("rId4", "footer", "footer1.xml"),
+        ],
+        &[
+            ("word/header1.xml", HEADER_CONTENT_TYPE, header.as_bytes()),
+            ("word/footer1.xml", FOOTER_CONTENT_TYPE, footer.as_bytes()),
+        ],
+    );
+    let source_entries = read_entries(&source_package);
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["body text", "header text", "footer text"],
+        "header and footer paragraphs follow the body in part order"
+    );
+    assert!(
+        imported.warnings().is_empty(),
+        "{}",
+        warnings_text(&imported)
+    );
+    let capability = capability_of(&imported, CapabilityId::HeaderFooterText);
+    assert_eq!(capability.state(), CapabilityState::Editable);
+    assert!(
+        capability
+            .message()
+            .contains("header and footer paragraph text is editable"),
+        "{}",
+        capability.message()
+    );
+    for fragment in ["not supported", "preserved byte-for-byte"] {
+        assert!(
+            capability.message().contains(fragment),
+            "{fragment} missing from {}",
+            capability.message()
+        );
+    }
+
+    let mut editor = Editor::new(imported.document().clone());
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(1, 0), TextPosition::new(1, 11)),
+            "HEADER TEXT",
+        )
+        .unwrap();
+    imported.replace_document(editor.into_document());
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_expected_part_changes(
+        &source_package,
+        &output_package,
+        &[(
+            "word/header1.xml",
+            &[("<w:t>header text</w:t>", "<w:t>HEADER TEXT</w:t>")],
+        )],
+    );
+
+    // The main body, the footer, the relationship part and the content types
+    // keep their exact bytes.
+    let output_entries = read_entries(&output_package);
+    for name in [
+        "word/document.xml",
+        "word/footer1.xml",
+        "word/_rels/document.xml.rels",
+        "[Content_Types].xml",
+    ] {
+        assert_eq!(
+            sha256_hex(entry(&output_entries, name)),
+            sha256_hex(entry(&source_entries, name)),
+            "part {name} changed during a header-only edit"
+        );
+    }
+    let output_header = String::from_utf8(entry(&output_entries, "word/header1.xml").to_vec())
+        .expect("the header part is UTF-8");
+    assert!(
+        output_header.contains(r#"<w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>HEADER TEXT</w:t>"#),
+        "the header paragraph lost its pPr or rPr: {output_header}"
+    );
+
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["body text", "HEADER TEXT", "footer text"]
+    );
+    assert_eq!(
+        capability_of(&reopened, CapabilityId::HeaderFooterText).state(),
+        CapabilityState::Editable
+    );
+}
+
+#[test]
+fn footer_text_is_editable_and_only_the_footer_part_changes() {
+    let main = header_footer_main_document(
+        &simple_paragraph("body text"),
+        r#"<w:headerReference w:type="default" r:id="rId3"/><w:footerReference w:type="default" r:id="rId4"/>"#,
+    );
+    let header = header_xml(&simple_paragraph("header text"));
+    let footer = footer_xml(
+        r#"<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t>footer text</w:t></w:r></w:p>"#,
+    );
+    let source_package = build_header_footer_package(
+        "word/document.xml",
+        &main,
+        &[
+            ("rId3", "header", "header1.xml"),
+            ("rId4", "footer", "footer1.xml"),
+        ],
+        &[
+            ("word/header1.xml", HEADER_CONTENT_TYPE, header.as_bytes()),
+            ("word/footer1.xml", FOOTER_CONTENT_TYPE, footer.as_bytes()),
+        ],
+    );
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["body text", "header text", "footer text"]
+    );
+    imported.document_mut().paragraphs_mut()[2].push_text(" edited");
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_expected_part_changes(
+        &source_package,
+        &output_package,
+        &[(
+            "word/footer1.xml",
+            &[("<w:t>footer text</w:t>", "<w:t>footer text edited</w:t>")],
+        )],
+    );
+
+    let output_footer =
+        String::from_utf8(entry(&read_entries(&output_package), "word/footer1.xml").to_vec())
+            .unwrap();
+    assert!(
+        output_footer.contains(r#"<w:jc w:val="center"/>"#),
+        "the footer paragraph lost its pPr: {output_footer}"
+    );
+
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["body text", "header text", "footer text edited"]
+    );
+}
+
+#[test]
+fn first_page_and_even_page_headers_are_imported_in_reference_order() {
+    let main = header_footer_main_document(
+        &simple_paragraph("body text"),
+        concat!(
+            r#"<w:headerReference w:type="default" r:id="rId3"/>"#,
+            r#"<w:headerReference w:type="first" r:id="rId4"/>"#,
+            r#"<w:headerReference w:type="even" r:id="rId5"/>"#,
+        ),
+    );
+    let default_header = header_xml(&simple_paragraph("default header"));
+    let first_header = header_xml(&simple_paragraph("first page header"));
+    let even_header = header_xml(&simple_paragraph("even page header"));
+    let source_package = build_header_footer_package(
+        "word/document.xml",
+        &main,
+        &[
+            ("rId3", "header", "header1.xml"),
+            ("rId4", "header", "header2.xml"),
+            ("rId5", "header", "header3.xml"),
+        ],
+        &[
+            (
+                "word/header1.xml",
+                HEADER_CONTENT_TYPE,
+                default_header.as_bytes(),
+            ),
+            (
+                "word/header2.xml",
+                HEADER_CONTENT_TYPE,
+                first_header.as_bytes(),
+            ),
+            (
+                "word/header3.xml",
+                HEADER_CONTENT_TYPE,
+                even_header.as_bytes(),
+            ),
+        ],
+    );
+
+    let imported = import_docx(Cursor::new(source_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        [
+            "body text",
+            "default header",
+            "first page header",
+            "even page header"
+        ]
+    );
+    assert_eq!(
+        paragraph_location_fragments(&imported),
+        [
+            "body",
+            "header word/header1.xml Default",
+            "header word/header2.xml First",
+            "header word/header3.xml Even",
+        ]
+    );
+}
+
+#[test]
+fn a_header_part_referenced_by_two_sections_is_imported_and_written_once() {
+    // A linked header: both the paragraph-level section break and the final body
+    // section reference the same part through the same relationship.
+    let main = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="{W_NS}" xmlns:r="{R_NS}"><w:body><w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rId3"/></w:sectPr></w:pPr><w:r><w:t>first section</w:t></w:r></w:p><w:p><w:r><w:t>second section</w:t></w:r></w:p><w:sectPr><w:headerReference w:type="default" r:id="rId3"/></w:sectPr></w:body></w:document>"#
+    );
+    let header = header_xml(&simple_paragraph("shared header"));
+    let source_package = build_header_footer_package(
+        "word/document.xml",
+        &main,
+        &[("rId3", "header", "header1.xml")],
+        &[("word/header1.xml", HEADER_CONTENT_TYPE, header.as_bytes())],
+    );
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["first section", "second section", "shared header"],
+        "a linked header is imported once"
+    );
+    assert_eq!(
+        paragraph_location_fragments(&imported),
+        ["body", "body", "header word/header1.xml Default"]
+    );
+
+    imported.document_mut().paragraphs_mut()[2].push_text(" linked");
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_expected_part_changes(
+        &source_package,
+        &output_package,
+        &[(
+            "word/header1.xml",
+            &[(
+                "<w:t>shared header</w:t>",
+                "<w:t>shared header linked</w:t>",
+            )],
+        )],
+    );
+
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["first section", "second section", "shared header linked"],
+        "the linked header was written once"
+    );
+}
+
+#[test]
+fn body_and_header_edits_in_one_save_change_only_the_expected_text_nodes() {
+    let main = header_footer_main_document(
+        &simple_paragraph("body text"),
+        r#"<w:headerReference w:type="default" r:id="rId3"/>"#,
+    );
+    let header = header_xml(&simple_paragraph("header text"));
+    let source_package = build_header_footer_package(
+        "word/document.xml",
+        &main,
+        &[("rId3", "header", "header1.xml")],
+        &[("word/header1.xml", HEADER_CONTENT_TYPE, header.as_bytes())],
+    );
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    let mut editor = Editor::new(imported.document().clone());
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(0, 0), TextPosition::new(0, 9)),
+            "BODY TEXT",
+        )
+        .unwrap();
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(1, 0), TextPosition::new(1, 11)),
+            "HEADER TEXT",
+        )
+        .unwrap();
+    imported.replace_document(editor.into_document());
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    assert_expected_part_changes(
+        &source_package,
+        &output.into_inner(),
+        &[
+            (
+                "word/document.xml",
+                &[("<w:t>body text</w:t>", "<w:t>BODY TEXT</w:t>")],
+            ),
+            (
+                "word/header1.xml",
+                &[("<w:t>header text</w:t>", "<w:t>HEADER TEXT</w:t>")],
+            ),
+        ],
+    );
+}
+
+#[test]
+fn an_unchanged_save_of_a_header_footer_package_is_byte_identical() {
+    let main = header_footer_main_document(
+        &simple_paragraph("body text"),
+        r#"<w:headerReference w:type="default" r:id="rId3"/><w:footerReference w:type="default" r:id="rId4"/>"#,
+    );
+    let header = header_xml(&simple_paragraph("header text"));
+    let footer = footer_xml(&simple_paragraph("footer text"));
+    let source_package = build_header_footer_package(
+        "word/document.xml",
+        &main,
+        &[
+            ("rId3", "header", "header1.xml"),
+            ("rId4", "footer", "footer1.xml"),
+        ],
+        &[
+            ("word/header1.xml", HEADER_CONTENT_TYPE, header.as_bytes()),
+            ("word/footer1.xml", FOOTER_CONTENT_TYPE, footer.as_bytes()),
+        ],
+    );
+    assert_unchanged_save_keeps_every_part(&source_package);
+}
+
+#[test]
+fn a_header_paragraph_with_a_field_stays_read_only_and_its_sibling_stays_editable() {
+    let main = header_footer_main_document(
+        &simple_paragraph("body text"),
+        r#"<w:headerReference w:type="default" r:id="rId3"/>"#,
+    );
+    let header = header_xml(concat!(
+        r#"<w:p><w:r><w:t>Page </w:t></w:r>"#,
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#,
+        r#"<w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>"#,
+        r#"<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t>sibling header text</w:t></w:r></w:p>"#,
+    ));
+    let source_package = build_header_footer_package(
+        "word/document.xml",
+        &main,
+        &[("rId3", "header", "header1.xml")],
+        &[("word/header1.xml", HEADER_CONTENT_TYPE, header.as_bytes())],
+    );
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["body text", "sibling header text"],
+        "the field paragraph stays out of the model, its sibling does not"
+    );
+    let warnings = warnings_text(&imported);
+    assert!(
+        warnings.contains("header paragraph 1 contains a field (<w:fldChar>)"),
+        "{warnings}"
+    );
+    assert_eq!(
+        capability_of(&imported, CapabilityId::HeaderFooterText).state(),
+        CapabilityState::Editable,
+        "the rest of the header part stays editable"
+    );
+
+    imported.document_mut().paragraphs_mut()[1].push_text(" edited");
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_expected_part_changes(
+        &source_package,
+        &output_package,
+        &[(
+            "word/header1.xml",
+            &[(
+                "<w:t>sibling header text</w:t>",
+                "<w:t>sibling header text edited</w:t>",
+            )],
+        )],
+    );
+    let output_header =
+        String::from_utf8(entry(&read_entries(&output_package), "word/header1.xml").to_vec())
+            .unwrap();
+    assert!(
+        output_header.contains(r#"<w:instrText xml:space="preserve"> PAGE </w:instrText>"#),
+        "the field instruction was rewritten: {output_header}"
+    );
+}
+
+#[test]
+fn an_unresolvable_header_reference_keeps_the_capability_read_only() {
+    // The section references rId3, but the relationship part has no such entry.
+    let main = header_footer_main_document(
+        &simple_paragraph("body text"),
+        r#"<w:headerReference w:type="default" r:id="rId3"/>"#,
+    );
+    let source_package = build_header_footer_package("word/document.xml", &main, &[], &[]);
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["body text"],
+        "an unresolvable header does not add paragraphs"
+    );
+    let capability = capability_of(&imported, CapabilityId::HeaderFooterText);
+    assert_eq!(capability.state(), CapabilityState::PreservedReadOnly);
+    assert!(
+        capability.message().contains("not editable"),
+        "{}",
+        capability.message()
+    );
+    let warnings = warnings_text(&imported);
+    assert!(
+        warnings.contains("the header reference rId3 has no relationship"),
+        "{warnings}"
+    );
+
+    // The body still imports and saves normally.
+    imported.document_mut().paragraphs_mut()[0].push_text(" edited");
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    assert_expected_part_changes(
+        &source_package,
+        &output.into_inner(),
+        &[(
+            "word/document.xml",
+            &[("<w:t>body text</w:t>", "<w:t>body text edited</w:t>")],
+        )],
+    );
+}
+
+#[test]
+fn a_header_part_with_a_foreign_root_stays_read_only_with_a_warning() {
+    let main = header_footer_main_document(
+        &simple_paragraph("body text"),
+        r#"<w:headerReference w:type="default" r:id="rId3"/>"#,
+    );
+    // A w:altChunk root is not a header, footer or document, so the part cannot
+    // be traversed and stays verbatim.
+    let foreign = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:altChunk xmlns:w="{W_NS}" xmlns:r="{R_NS}" r:id="rId9"/>"#
+    );
+    let source_package = build_header_footer_package(
+        "word/document.xml",
+        &main,
+        &[("rId3", "header", "header1.xml")],
+        &[("word/header1.xml", HEADER_CONTENT_TYPE, foreign.as_bytes())],
+    );
+
+    let imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(paragraph_texts(imported.document()), ["body text"]);
+    let warnings = warnings_text(&imported);
+    assert!(
+        warnings.contains("header part /word/header1.xml could not be imported"),
+        "{warnings}"
+    );
+    assert_eq!(
+        capability_of(&imported, CapabilityId::HeaderFooterText).state(),
+        CapabilityState::PreservedReadOnly
+    );
+    assert_unchanged_save_keeps_every_part(&source_package);
+}
+
+#[test]
+fn paragraph_locations_align_with_the_model_and_label_every_paragraph() {
+    let main = header_footer_main_document(
+        concat!(
+            r#"<w:p><w:r><w:t>body one</w:t></w:r></w:p>"#,
+            r#"<w:tbl><w:tr><w:tc><w:p><w:r><w:t>cell text</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+        ),
+        r#"<w:headerReference w:type="default" r:id="rId3"/><w:footerReference w:type="even" r:id="rId4"/>"#,
+    );
+    let header = header_xml(&format!(
+        "{}{}",
+        simple_paragraph("header one"),
+        simple_paragraph("header two")
+    ));
+    let footer = footer_xml(&simple_paragraph("footer text"));
+    let source_package = build_header_footer_package(
+        "word/document.xml",
+        &main,
+        &[
+            ("rId3", "header", "header1.xml"),
+            ("rId4", "footer", "footer1.xml"),
+        ],
+        &[
+            ("word/header1.xml", HEADER_CONTENT_TYPE, header.as_bytes()),
+            ("word/footer1.xml", FOOTER_CONTENT_TYPE, footer.as_bytes()),
+        ],
+    );
+
+    let imported = import_docx(Cursor::new(source_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        [
+            "body one",
+            "cell text",
+            "header one",
+            "header two",
+            "footer text"
+        ]
+    );
+    assert_eq!(
+        imported.paragraph_locations().len(),
+        imported.document().paragraphs().len(),
+        "paragraph locations are aligned with the model"
+    );
+    assert_eq!(
+        paragraph_location_fragments(&imported),
+        [
+            "body",
+            "body",
+            "header word/header1.xml Default",
+            "header word/header1.xml Default",
+            "footer word/footer1.xml Even",
+        ]
+    );
+    assert!(matches!(
+        imported.paragraph_locations()[0],
+        ParagraphLocation::Body
+    ));
+    assert!(matches!(
+        &imported.paragraph_locations()[4],
+        ParagraphLocation::Footer {
+            kind: HeaderFooterKind::Even,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn undo_and_redo_inside_a_header_paragraph_save_the_correct_text() {
+    let main = header_footer_main_document(
+        &simple_paragraph("body text"),
+        r#"<w:headerReference w:type="default" r:id="rId3"/>"#,
+    );
+    let header = header_xml(&format!(
+        "{}{}",
+        simple_paragraph("header first"),
+        simple_paragraph("header second")
+    ));
+    let source_package = build_header_footer_package(
+        "word/document.xml",
+        &main,
+        &[("rId3", "header", "header1.xml")],
+        &[("word/header1.xml", HEADER_CONTENT_TYPE, header.as_bytes())],
+    );
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    let mut editor = Editor::new(imported.document().clone());
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(2, 0), TextPosition::new(2, 13)),
+            "HEADER SECOND",
+        )
+        .unwrap();
+    editor.undo().expect("the header edit is undoable");
+    assert_eq!(
+        paragraph_texts(editor.document())[2],
+        "header second",
+        "undo restores the original header text"
+    );
+    editor.redo().expect("the header edit is redoable");
+    assert_eq!(paragraph_texts(editor.document())[2], "HEADER SECOND");
+    imported.replace_document(editor.into_document());
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_expected_part_changes(
+        &source_package,
+        &output_package,
+        &[(
+            "word/header1.xml",
+            &[("<w:t>header second</w:t>", "<w:t>HEADER SECOND</w:t>")],
+        )],
+    );
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["body text", "header first", "HEADER SECOND"]
+    );
+}
+
+#[test]
+fn a_custom_main_part_name_resolves_headers_through_its_own_relationship_part() {
+    let main_part = "word/custom/main-document.xml";
+    let main = header_footer_main_document(
+        &simple_paragraph("body text"),
+        r#"<w:headerReference w:type="default" r:id="rId3"/>"#,
+    );
+    let header = header_xml(&simple_paragraph("custom header"));
+    // The target is relative to word/custom/, so it resolves to
+    // word/custom/header1.xml and not to word/header1.xml.
+    let source_package = build_header_footer_package(
+        main_part,
+        &main,
+        &[("rId3", "header", "header1.xml")],
+        &[(
+            "word/custom/header1.xml",
+            HEADER_CONTENT_TYPE,
+            header.as_bytes(),
+        )],
+    );
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["body text", "custom header"]
+    );
+    assert_eq!(
+        paragraph_location_fragments(&imported),
+        ["body", "header word/custom/header1.xml Default"]
+    );
+
+    imported.document_mut().paragraphs_mut()[1].push_text(" edited");
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_expected_part_changes(
+        &source_package,
+        &output_package,
+        &[(
+            "word/custom/header1.xml",
+            &[(
+                "<w:t>custom header</w:t>",
+                "<w:t>custom header edited</w:t>",
+            )],
+        )],
+    );
+    let output_entries = read_entries(&output_package);
+    assert!(
+        output_entries
+            .iter()
+            .all(|(name, _)| name != "word/document.xml"),
+        "a default main document part was invented"
+    );
+}
+
+#[test]
+fn table_text_inside_a_header_is_editable_and_keeps_the_table_bytes() {
+    let main = header_footer_main_document(
+        &simple_paragraph("body text"),
+        r#"<w:headerReference w:type="default" r:id="rId3"/>"#,
+    );
+    let header = header_xml(concat!(
+        r#"<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/></w:tblPr>"#,
+        r#"<w:tblGrid><w:gridCol w:w="4680"/></w:tblGrid>"#,
+        r#"<w:tr><w:tc><w:tcPr><w:tcW w:w="4680" w:type="dxa"/></w:tcPr>"#,
+        r#"<w:p><w:r><w:t>header cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+    ));
+    let source_package = build_header_footer_package(
+        "word/document.xml",
+        &main,
+        &[("rId3", "header", "header1.xml")],
+        &[("word/header1.xml", HEADER_CONTENT_TYPE, header.as_bytes())],
+    );
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["body text", "header cell"],
+        "a header cell paragraph is one model paragraph"
+    );
+
+    imported.document_mut().paragraphs_mut()[1].push_text(" edited");
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_expected_part_changes(
+        &source_package,
+        &output_package,
+        &[(
+            "word/header1.xml",
+            &[("<w:t>header cell</w:t>", "<w:t>header cell edited</w:t>")],
+        )],
+    );
+    let output_header =
+        String::from_utf8(entry(&read_entries(&output_package), "word/header1.xml").to_vec())
+            .unwrap();
+    for fragment in [
+        r#"<w:tblStyle w:val="TableGrid"/>"#,
+        r#"<w:tblGrid><w:gridCol w:w="4680"/></w:tblGrid>"#,
+        r#"<w:tcPr><w:tcW w:w="4680" w:type="dxa"/></w:tcPr>"#,
+    ] {
+        assert!(
+            output_header.contains(fragment),
+            "header table structure {fragment} was lost: {output_header}"
+        );
+    }
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["body text", "header cell edited"]
+    );
+}
+
+#[test]
+fn utf8_bom_in_a_header_part_is_preserved_and_editable() {
+    let main = header_footer_main_document(
+        &simple_paragraph("body text"),
+        r#"<w:headerReference w:type="default" r:id="rId3"/>"#,
+    );
+    let mut header = vec![0xEF, 0xBB, 0xBF];
+    header.extend_from_slice(header_xml(&simple_paragraph("bom header")).as_bytes());
+    let source_package = build_header_footer_package(
+        "word/document.xml",
+        &main,
+        &[("rId3", "header", "header1.xml")],
+        &[("word/header1.xml", HEADER_CONTENT_TYPE, header.as_slice())],
+    );
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["body text", "bom header"]
+    );
+    imported.document_mut().paragraphs_mut()[1].push_text(" edited");
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_expected_part_changes(
+        &source_package,
+        &output_package,
+        &[(
+            "word/header1.xml",
+            &[("<w:t>bom header</w:t>", "<w:t>bom header edited</w:t>")],
+        )],
+    );
+    let output_header = entry(&read_entries(&output_package), "word/header1.xml").to_vec();
+    assert_eq!(
+        &output_header[..3],
+        &[0xEF, 0xBB, 0xBF],
+        "the rewritten header part lost its UTF-8 BOM"
+    );
+
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["body text", "bom header edited"]
+    );
+}
+
+#[test]
+fn an_empty_header_part_is_imported_without_paragraphs_or_errors() {
+    let main = header_footer_main_document(
+        &simple_paragraph("body text"),
+        r#"<w:headerReference w:type="first" r:id="rId3"/>"#,
+    );
+    let empty_header = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr xmlns:w="{W_NS}" xmlns:r="{R_NS}"/>"#
+    );
+    let source_package = build_header_footer_package(
+        "word/document.xml",
+        &main,
+        &[("rId3", "header", "header1.xml")],
+        &[(
+            "word/header1.xml",
+            HEADER_CONTENT_TYPE,
+            empty_header.as_bytes(),
+        )],
+    );
+
+    let imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["body text"],
+        "an empty header part contributes no paragraph"
+    );
+    assert!(
+        !warnings_text(&imported).contains("could not be imported"),
+        "{}",
+        warnings_text(&imported)
+    );
+    assert_eq!(
+        capability_of(&imported, CapabilityId::HeaderFooterText).state(),
+        CapabilityState::Editable
+    );
+    assert_unchanged_save_keeps_every_part(&source_package);
 }

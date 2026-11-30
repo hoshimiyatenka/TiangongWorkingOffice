@@ -19,9 +19,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::capability::{Capability, CapabilityId, normalize};
-use crate::document::Document;
-use crate::fidelity::{FaithfulSource, FidelityWarning, parse_faithful_document};
+use crate::capability::{Capability, CapabilityId, CapabilityState, normalize};
+use crate::document::{Document, Paragraph, next_import_id};
+use crate::fidelity::{
+    FaithfulSource, FidelityWarning, HeaderFooterReference, ParagraphTemplate, RenderedPart,
+    SourcePart, parse_faithful_document, parse_faithful_header_footer,
+};
 
 const CONTENT_TYPES_PART: &str = "[Content_Types].xml";
 const ROOT_RELATIONSHIPS_PART: &str = "_rels/.rels";
@@ -41,12 +44,25 @@ const TRANSITIONAL_OFFICE_DOCUMENT_RELATIONSHIP: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
 const STRICT_OFFICE_DOCUMENT_RELATIONSHIP: &str =
     "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument";
+const TRANSITIONAL_HEADER_RELATIONSHIP: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header";
+const STRICT_HEADER_RELATIONSHIP: &str =
+    "http://purl.oclc.org/ooxml/officeDocument/relationships/header";
+const TRANSITIONAL_FOOTER_RELATIONSHIP: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer";
+const STRICT_FOOTER_RELATIONSHIP: &str =
+    "http://purl.oclc.org/ooxml/officeDocument/relationships/footer";
 pub(crate) const TRANSITIONAL_WORD_NAMESPACE: &str =
     "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 pub(crate) const STRICT_WORD_NAMESPACE: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+pub(crate) const TRANSITIONAL_RELATIONSHIPS_NAMESPACE: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+pub(crate) const STRICT_RELATIONSHIPS_NAMESPACE: &str =
+    "http://purl.oclc.org/ooxml/officeDocument/relationships";
 const CONTENT_TYPES_MAX_BYTES: u64 = 1024 * 1024;
 const RELATIONSHIPS_MAX_BYTES: u64 = 1024 * 1024;
 const MAIN_DOCUMENT_MAX_BYTES: u64 = 64 * 1024 * 1024;
+const HEADER_FOOTER_MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// How often a unique temporary file name is tried before giving up.
 const TEMPORARY_FILE_ATTEMPTS: u32 = 64;
 
@@ -61,14 +77,88 @@ static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// processes are not coordinated, and the last one to finish wins.
 static REPLACE_LOCK: Mutex<()> = Mutex::new(());
 
+/// Which of the three headers or footers of a section a part provides.
+///
+/// A section names its parts through `w:sectPr/w:headerReference` and
+/// `w:sectPr/w:footerReference`; the `w:type` attribute is what distinguishes
+/// the default, first-page and odd/even part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum HeaderFooterKind {
+    /// The header or footer of pages without a special setting
+    /// (`w:type="default"`).
+    Default,
+    /// The first-page header or footer (`w:type="first"`).
+    First,
+    /// The odd/even header or footer (`w:type="even"`).
+    Even,
+}
+
+impl HeaderFooterKind {
+    /// Maps a `w:type` attribute value to its kind. An absent or unrecognized
+    /// value is treated as [`HeaderFooterKind::Default`].
+    pub(crate) fn from_reference_type(raw: &str) -> Self {
+        if raw.eq_ignore_ascii_case("first") {
+            Self::First
+        } else if raw.eq_ignore_ascii_case("even") {
+            Self::Even
+        } else {
+            Self::Default
+        }
+    }
+}
+
+/// Where one model paragraph lives in the imported package.
+///
+/// The values line up with [`ImportedDocx::document`] paragraph order: body
+/// paragraphs come first, then the paragraphs of every imported header part in
+/// reference order, then the paragraphs of every imported footer part. `part`
+/// is the package part name exactly as it is stored in the ZIP archive, for
+/// example `word/header1.xml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ParagraphLocation {
+    /// A paragraph of the main document body.
+    Body,
+    /// A paragraph of a header part.
+    Header {
+        /// Package part name, for example `word/header1.xml`.
+        part: String,
+        /// Which header of the section the part provides.
+        kind: HeaderFooterKind,
+    },
+    /// A paragraph of a footer part.
+    Footer {
+        /// Package part name, for example `word/footer1.xml`.
+        part: String,
+        /// Which footer of the section the part provides.
+        kind: HeaderFooterKind,
+    },
+}
+
+/// The role one parsed XML part plays in the editable model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PartRole {
+    /// The main document part (body paragraphs).
+    Main,
+    /// A header part with the given kind.
+    Header(HeaderFooterKind),
+    /// A footer part with the given kind.
+    Footer(HeaderFooterKind),
+}
+
 /// An imported DOCX and the original package it came from.
 ///
 /// The editable model contains ordinary body paragraphs and, since workflow G
 /// tranche 3, the paragraphs inside table cells (one model paragraph per cell
-/// paragraph, in document order). The original package bytes and the mapping
-/// from each editable paragraph back to the main document XML are retained so
+/// paragraph, in document order). Since tranche 4 it also contains the
+/// paragraphs of every header and footer part that `w:sectPr` references and
+/// that resolves to a part of the package, appended after the body in part
+/// order; [`ImportedDocx::paragraph_locations`] tells callers which paragraphs
+/// those are. The original package bytes and the mapping from each editable
+/// paragraph back to the XML part it came from are retained so
 /// [`ImportedDocx::write_fidelity_copy`] can rewrite only changed text and copy
-/// everything else, including all table markup, verbatim.
+/// everything else, including all table, header and footer markup, verbatim.
 ///
 /// The package is a snapshot held in memory, so a fidelity copy can be written
 /// over the path the document was imported from without reading the file again.
@@ -78,6 +168,7 @@ pub struct ImportedDocx {
     document: Document,
     source_path: Option<PathBuf>,
     faithful: FaithfulSource,
+    locations: Vec<ParagraphLocation>,
 }
 
 impl ImportedDocx {
@@ -91,6 +182,19 @@ impl ImportedDocx {
     #[must_use]
     pub fn document_mut(&mut self) -> &mut Document {
         &mut self.document
+    }
+
+    /// Returns the location of every model paragraph, in model order.
+    ///
+    /// The slice is aligned with [`ImportedDocx::document`] paragraphs, so
+    /// `paragraph_locations()[i]` describes `document().paragraphs()[i]`. Body
+    /// paragraphs are [`ParagraphLocation::Body`]; every imported header or
+    /// footer paragraph names its part and header/footer kind. A header or
+    /// footer part that is referenced by several sections appears once, at the
+    /// position of its first reference.
+    #[must_use]
+    pub fn paragraph_locations(&self) -> &[ParagraphLocation] {
+        &self.locations
     }
 
     /// Returns the source path when this value came from [`import_docx_file`].
@@ -129,9 +233,13 @@ impl ImportedDocx {
     /// bookmarks, simple lists, tables, header or footer text, footnotes or
     /// endnotes, comments, tracked revisions, fields, drawings and equations —
     /// is reported once with its state and edit rule. Hyperlink text,
-    /// bookmark-adjacent text, simple list text and table cell paragraph text
-    /// are `Editable`; the remaining optional structures are preserved
-    /// read-only or unsupported.
+    /// bookmark-adjacent text, simple list text, table cell paragraph text and
+    /// header/footer paragraph text are `Editable`; the remaining optional
+    /// structures are preserved read-only or unsupported. Header and footer
+    /// text is only `Editable` when at least one referenced part was imported;
+    /// a package that merely contains header/footer parts, or whose references
+    /// do not resolve, reports `PreservedReadOnly` and explains why in a
+    /// warning.
     /// The list is ordered by [`CapabilityId`], so the same package always
     /// produces the same sequence.
     ///
@@ -182,14 +290,19 @@ impl ImportedDocx {
     /// independent ranges, so untouched text between two edits keeps its run
     /// formatting. Structural edits are rejected.
     ///
+    /// The main document and every imported header/footer part are rewritten
+    /// independently: a part whose paragraphs did not change is raw-copied and
+    /// stays byte-identical, including its UTF-8 BOM. Content types and
+    /// relationship parts are never rewritten.
+    ///
     /// This is also where [`ImportedDocx::capabilities`] gates the write: a
     /// structure reported as preserved read-only or unsupported never reaches
     /// the model, so it is copied byte-for-byte, and any edit that would need it
     /// fails with [`DocxError::UnsupportedFidelityEdit`] instead of rewriting
     /// the original XML.
     pub fn write_fidelity_copy<W: Write + Seek>(&self, writer: W) -> Result<(), DocxError> {
-        let main_xml = self.faithful.render_main_document(&self.document)?;
-        write_faithful_package(&self.faithful, &main_xml, writer)
+        let rendered = self.faithful.render_parts(&self.document)?;
+        write_faithful_package(&self.faithful, &rendered, writer)
     }
 
     /// Writes a fidelity copy to `destination`, replacing it atomically.
@@ -201,16 +314,16 @@ impl ImportedDocx {
     /// previous destination bytes.
     ///
     /// The copy contains exactly the source package's parts, so content-type
-    /// declarations, relationship parts and every non-main part stay
-    /// byte-identical. XML digital signatures are copied but not repaired: any
-    /// rewrite invalidates them, which is reported by
+    /// declarations, relationship parts and every part without an edited
+    /// paragraph stay byte-identical. XML digital signatures are copied but not
+    /// repaired: any rewrite invalidates them, which is reported by
     /// [`ImportedDocx::warnings`].
     pub fn write_fidelity_copy_file(&self, destination: impl AsRef<Path>) -> Result<(), DocxError> {
         // Rendering validates the edit before a temporary file is created, so a
         // rejected structural edit never touches the filesystem.
-        let main_xml = self.faithful.render_main_document(&self.document)?;
+        let rendered = self.faithful.render_parts(&self.document)?;
         write_atomic(destination.as_ref(), |file| {
-            write_faithful_package(&self.faithful, &main_xml, file)
+            write_faithful_package(&self.faithful, &rendered, file)
         })
     }
 }
@@ -324,10 +437,32 @@ impl From<io::Error> for DocxError {
     }
 }
 
+impl DocxError {
+    /// Re-attributes an XML or package error to `part`.
+    ///
+    /// The strict parsers in this crate report malformed XML against the part
+    /// they were written for; a header/footer part is parsed by the same code,
+    /// so its error is re-attributed before it becomes a warning.
+    pub(crate) fn with_part(self, part: &str) -> Self {
+        match self {
+            Self::InvalidPackage { reason, .. } => Self::InvalidPackage {
+                part: part.to_owned(),
+                reason,
+            },
+            Self::InvalidXml { reason, .. } => Self::InvalidXml {
+                part: part.to_owned(),
+                reason,
+            },
+            other => other,
+        }
+    }
+}
+
 /// Imports a DOCX from any seekable reader.
 ///
 /// The entire package is retained so it can be copied faithfully on save. Only
-/// the content-types declaration, root relationships and main document XML are
+/// the content-types declaration, root relationships, main document XML, the
+/// main part's relationship part and the referenced header/footer parts are
 /// parsed at import time; other parts stay compressed.
 pub fn import_docx<R: Read + Seek>(mut reader: R) -> Result<ImportedDocx, DocxError> {
     let length = reader.seek(SeekFrom::End(0))?;
@@ -335,10 +470,12 @@ pub fn import_docx<R: Read + Seek>(mut reader: R) -> Result<ImportedDocx, DocxEr
     let mut package = Vec::with_capacity(usize::try_from(length).unwrap_or(0));
     reader.read_to_end(&mut package)?;
     let (document, faithful) = read_package(package)?;
+    let locations = faithful.paragraph_locations();
     Ok(ImportedDocx {
         document,
         source_path: None,
         faithful,
+        locations,
     })
 }
 
@@ -347,10 +484,12 @@ pub fn import_docx_file(path: impl AsRef<Path>) -> Result<ImportedDocx, DocxErro
     let path = path.as_ref();
     let package = std::fs::read(path)?;
     let (document, faithful) = read_package(package)?;
+    let locations = faithful.paragraph_locations();
     Ok(ImportedDocx {
         document,
         source_path: Some(path.to_path_buf()),
         faithful,
+        locations,
     })
 }
 
@@ -646,12 +785,23 @@ fn replace_with_backup(temporary: &Path, destination: &Path) -> Result<(), DocxE
     }
 }
 
+/// Copies the original package, replacing the parts whose rendered XML differs.
+///
+/// Every other entry, and every part whose rendered bytes equal the bytes that
+/// were imported, is raw-copied, so an unchanged save is byte-identical at the
+/// container level and a changed part keeps its compression method, timestamp
+/// and permissions.
 fn write_faithful_package<W: Write + Seek>(
     source: &FaithfulSource,
-    main_xml: &[u8],
+    rendered: &[RenderedPart],
     writer: W,
 ) -> Result<(), DocxError> {
-    let main_unchanged = main_xml == source.main_xml.as_slice();
+    let mut rewrites: BTreeMap<&str, &RenderedPart> = BTreeMap::new();
+    for (part, payload) in source.parts.iter().zip(rendered) {
+        if payload.xml != part.xml {
+            rewrites.insert(payload.name.as_str(), payload);
+        }
+    }
     let mut archive = ZipArchive::new(Cursor::new(source.package.as_slice()))
         .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
     // A raw_copied entry carries its own data, but the archive-level comment lives
@@ -665,27 +815,27 @@ fn write_faithful_package<W: Write + Seek>(
             .by_index_raw(index)
             .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
         let name = file.name().to_owned();
-        if !main_unchanged && name == source.main_part_name {
-            let method = file.compression();
-            let modified = file.last_modified();
-            let mode = file.unix_mode().unwrap_or(0o644);
-            drop(file);
-            let mut options = SimpleFileOptions::default()
-                .compression_method(method)
-                .unix_permissions(mode);
-            if let Some(modified) = modified {
-                options = options.last_modified_time(modified);
-            }
-            zip.start_file(name, options)
-                .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
-            if source.main_bom {
-                zip.write_all(&[0xEF, 0xBB, 0xBF])?;
-            }
-            zip.write_all(main_xml)?;
-        } else {
+        let Some(payload) = rewrites.get(name.as_str()) else {
             zip.raw_copy_file(file)
                 .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
+            continue;
+        };
+        let method = file.compression();
+        let modified = file.last_modified();
+        let mode = file.unix_mode().unwrap_or(0o644);
+        drop(file);
+        let mut options = SimpleFileOptions::default()
+            .compression_method(method)
+            .unix_permissions(mode);
+        if let Some(modified) = modified {
+            options = options.last_modified_time(modified);
         }
+        zip.start_file(name, options)
+            .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
+        if payload.bom {
+            zip.write_all(&[0xEF, 0xBB, 0xBF])?;
+        }
+        zip.write_all(&payload.xml)?;
     }
     zip.finish()
         .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
@@ -693,7 +843,7 @@ fn write_faithful_package<W: Write + Seek>(
 }
 
 fn read_package(package: Vec<u8>) -> Result<(Document, FaithfulSource), DocxError> {
-    let (main_part_name, main_document_xml, main_bom, parse, signature_parts, package_capabilities) = {
+    let (document, parts, paragraphs, warnings, capabilities, signature_parts) = {
         let mut archive = ZipArchive::new(Cursor::new(package.as_slice()))
             .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
         let content_types_xml =
@@ -725,37 +875,485 @@ fn read_package(package: Vec<u8>) -> Result<(Document, FaithfulSource), DocxErro
         if main_bom {
             main_document_xml.drain(..3);
         }
-        let parse = parse_faithful_document(&main_document_xml)?;
+        let import = next_import_id();
+        let parse = parse_faithful_document(&main_document_xml, import)?;
         let signature_parts = package_signature_parts(&archive);
         let package_capabilities = detect_package_capabilities(&content_types, &mut archive)?;
+
+        let mut document = parse.document;
+        let mut parts = vec![SourcePart {
+            name: archive_name.to_owned(),
+            xml: main_document_xml,
+            bom: main_bom,
+            role: PartRole::Main,
+        }];
+        let mut paragraphs = parse.paragraphs;
+        let mut warnings = parse.warnings;
+        let mut capabilities = parse.capabilities;
+        capabilities.extend(package_capabilities.into_iter().map(Capability::from_id));
+
+        let mut imported = import_header_footer_parts(
+            &mut archive,
+            archive_name,
+            &parse.references,
+            import,
+            paragraphs.len(),
+            &mut warnings,
+            &mut capabilities,
+        );
+        document.paragraphs_mut().append(&mut imported.paragraphs);
+        parts.append(&mut imported.parts);
+        paragraphs.append(&mut imported.templates);
+
+        let imported_parts = parts.len() - 1;
+        let capability_present = capabilities
+            .iter()
+            .any(|capability| capability.id() == CapabilityId::HeaderFooterText);
+        capabilities.retain(|capability| capability.id() != CapabilityId::HeaderFooterText);
+        if imported_parts > 0 {
+            capabilities.push(Capability::with_state(
+                CapabilityId::HeaderFooterText,
+                CapabilityState::Editable,
+                HEADER_FOOTER_EDITABLE_MESSAGE,
+            ));
+        } else if capability_present {
+            capabilities.push(Capability::with_state(
+                CapabilityId::HeaderFooterText,
+                CapabilityState::PreservedReadOnly,
+                HEADER_FOOTER_READ_ONLY_MESSAGE,
+            ));
+            warnings.push(FidelityWarning::new(HEADER_FOOTER_READ_ONLY_WARNING));
+        }
         (
-            archive_name.to_owned(),
-            main_document_xml,
-            main_bom,
-            parse,
+            document,
+            parts,
+            paragraphs,
+            warnings,
+            normalize(capabilities),
             signature_parts,
-            package_capabilities,
         )
     };
-    let mut warnings = parse.warnings;
+    let mut warnings = warnings;
     if let Some(first) = signature_parts.first() {
         warnings.push(FidelityWarning::new(format!(
             "the package contains {} XML digital signature part(s), starting with {first}; a fidelity copy keeps the signature bytes but cannot keep the signature valid",
             signature_parts.len()
         )));
     }
-    let mut capabilities = parse.capabilities;
-    capabilities.extend(package_capabilities.into_iter().map(Capability::from_id));
     let faithful = FaithfulSource {
         package,
-        main_part_name,
-        main_xml: main_document_xml,
-        main_bom,
-        paragraphs: parse.paragraphs,
+        parts,
+        paragraphs,
         warnings,
-        capabilities: normalize(capabilities),
+        capabilities,
     };
-    Ok((parse.document, faithful))
+    Ok((document, faithful))
+}
+
+/// The capability message used when at least one header or footer part became
+/// editable.
+const HEADER_FOOTER_EDITABLE_MESSAGE: &str = "header and footer paragraph text is editable, one model paragraph per header or footer paragraph; each referenced part is rewritten in place and its markup, the content types and the relationship parts are preserved byte-for-byte, and adding or removing headers or footers, changing which part a section references and switching \u{201c}different first page\u{201d} or odd/even settings are not supported";
+
+/// The capability message used when header or footer parts exist but no part
+/// could be imported for editing.
+const HEADER_FOOTER_READ_ONLY_MESSAGE: &str = "header and footer parts are preserved verbatim; no w:sectPr header or footer reference resolved to an internal part that could be imported, so their text is not editable";
+
+/// The warning that accompanies [`HEADER_FOOTER_READ_ONLY_MESSAGE`].
+const HEADER_FOOTER_READ_ONLY_WARNING: &str = "the package declares or references header or footer parts, but none of them could be imported for editing; header and footer text is preserved unchanged and is not editable";
+
+/// The editable paragraphs and parts of the referenced header and footer parts.
+struct ImportedHeaderFooterParts {
+    parts: Vec<SourcePart>,
+    paragraphs: Vec<Paragraph>,
+    templates: Vec<ParagraphTemplate>,
+}
+
+/// Imports every header and footer part the main document references.
+///
+/// References are processed header parts first, then footer parts, each group in
+/// the order the references appear in the main document. A part referenced
+/// several times (for example by several sections, which is how a linked header
+/// is expressed) is imported and later written exactly once, at the position of
+/// its first reference.
+///
+/// Resolution never fails the import: a reference without a relationship, an
+/// external target, a target outside the package, a missing part and a part that
+/// does not parse as a header or footer all produce a warning and leave that part
+/// read-only, while the main document stays fully editable.
+fn import_header_footer_parts<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    main_part_name: &str,
+    references: &[HeaderFooterReference],
+    import: u64,
+    first_index: usize,
+    warnings: &mut Vec<FidelityWarning>,
+    capabilities: &mut Vec<Capability>,
+) -> ImportedHeaderFooterParts {
+    let mut imported = ImportedHeaderFooterParts {
+        parts: Vec::new(),
+        paragraphs: Vec::new(),
+        templates: Vec::new(),
+    };
+    if references.is_empty() {
+        return imported;
+    }
+
+    let relationships_part = relationships_part_name(main_part_name);
+    let base_directory = part_directory(main_part_name);
+    let relationships = match read_optional_zip_part(
+        archive,
+        &relationships_part,
+        RELATIONSHIPS_MAX_BYTES,
+    ) {
+        Ok(Some(xml)) => match parse_relationships_part(&xml, &relationships_part) {
+            Ok(relationships) => Some(relationships),
+            Err(error) => {
+                warnings.push(FidelityWarning::new(format!(
+                    "the main document relationship part /{relationships_part} could not be read: {}; header and footer text of this package is preserved unchanged and is not editable",
+                    error.with_part(&relationships_part)
+                )));
+                None
+            }
+        },
+        Ok(None) => None,
+        Err(error) => {
+            warnings.push(FidelityWarning::new(format!(
+                "the main document relationship part /{relationships_part} could not be read: {error}; header and footer text of this package is preserved unchanged and is not editable"
+            )));
+            None
+        }
+    };
+    let Some(relationships) = relationships else {
+        warnings.push(FidelityWarning::new(format!(
+            "the main document references header or footer parts but has no readable relationship part /{relationships_part}; header and footer text is preserved unchanged and is not editable"
+        )));
+        return imported;
+    };
+
+    let mut attempted = std::collections::BTreeSet::new();
+    let mut next_index = first_index;
+    for reference in references
+        .iter()
+        .filter(|reference| reference.is_header)
+        .chain(references.iter().filter(|reference| !reference.is_header))
+    {
+        let label = if reference.is_header {
+            "header"
+        } else {
+            "footer"
+        };
+        let Some(relationship) = relationships
+            .iter()
+            .find(|relationship| relationship.id == reference.id)
+        else {
+            warnings.push(FidelityWarning::new(format!(
+                "the {label} reference {} has no relationship in /{relationships_part}; that {label} is preserved unchanged and is not editable",
+                reference.id
+            )));
+            continue;
+        };
+        if !relationship.matches(reference.is_header) {
+            warnings.push(FidelityWarning::new(format!(
+                "the {label} reference {} resolves to relationship type {} in /{relationships_part}; that {label} is preserved unchanged and is not editable",
+                reference.id, relationship.relationship_type
+            )));
+            continue;
+        }
+        if relationship.external {
+            warnings.push(FidelityWarning::new(format!(
+                "the {label} relationship {} points at the external target {:?}, which is not supported; that {label} is preserved unchanged and is not editable",
+                reference.id, relationship.target
+            )));
+            continue;
+        }
+        let target = match resolve_relationship_target(
+            &base_directory,
+            &relationship.target,
+            &relationships_part,
+        ) {
+            Ok(target) => target,
+            Err(error) => {
+                warnings.push(FidelityWarning::new(format!(
+                    "the {label} relationship {} could not be resolved: {error}; that {label} is preserved unchanged and is not editable",
+                    reference.id
+                )));
+                continue;
+            }
+        };
+        if target == main_part_name {
+            warnings.push(FidelityWarning::new(format!(
+                "the {label} relationship {} points at the main document part /{target}; that {label} is preserved unchanged and is not editable",
+                reference.id
+            )));
+            continue;
+        }
+        if !attempted.insert(target.clone()) {
+            continue;
+        }
+
+        let mut xml = match read_zip_part(archive, &target, HEADER_FOOTER_MAX_BYTES) {
+            Ok(xml) => xml,
+            Err(error) => {
+                warnings.push(FidelityWarning::new(format!(
+                    "{label} part /{target} is not usable ({error}); it is preserved unchanged and is not editable"
+                )));
+                continue;
+            }
+        };
+        let bom = xml.starts_with(&[0xEF, 0xBB, 0xBF]);
+        if bom {
+            xml.drain(..3);
+        }
+        let part = 1 + imported.parts.len();
+        let role = if reference.is_header {
+            PartRole::Header(reference.kind)
+        } else {
+            PartRole::Footer(reference.kind)
+        };
+        match parse_faithful_header_footer(&xml, import, next_index, part, role) {
+            Ok(parse) => {
+                next_index += parse.paragraphs.len();
+                imported
+                    .paragraphs
+                    .extend(parse.document.paragraphs().iter().cloned());
+                imported.templates.extend(parse.paragraphs);
+                warnings.extend(parse.warnings);
+                capabilities.extend(parse.capabilities);
+                imported.parts.push(SourcePart {
+                    name: target,
+                    xml,
+                    bom,
+                    role,
+                });
+            }
+            Err(error) => {
+                warnings.push(FidelityWarning::new(format!(
+                    "{label} part /{target} could not be imported: {}; it is preserved unchanged and is not editable",
+                    error.with_part(&target)
+                )));
+            }
+        }
+    }
+    imported
+}
+
+/// One parsed `Relationship` element of a relationship part.
+#[derive(Debug, Clone)]
+struct Relationship {
+    id: String,
+    relationship_type: String,
+    target: String,
+    external: bool,
+}
+
+impl Relationship {
+    /// Returns `true` when this relationship can provide a header or footer.
+    fn matches(&self, is_header: bool) -> bool {
+        let expected: &[&str] = if is_header {
+            &HEADER_RELATIONSHIP_TYPES
+        } else {
+            &FOOTER_RELATIONSHIP_TYPES
+        };
+        expected.contains(&self.relationship_type.as_str())
+    }
+}
+
+const HEADER_RELATIONSHIP_TYPES: [&str; 2] =
+    [TRANSITIONAL_HEADER_RELATIONSHIP, STRICT_HEADER_RELATIONSHIP];
+const FOOTER_RELATIONSHIP_TYPES: [&str; 2] =
+    [TRANSITIONAL_FOOTER_RELATIONSHIP, STRICT_FOOTER_RELATIONSHIP];
+
+/// Returns the relationship part name that belongs to `part_name`.
+///
+/// `word/document.xml` maps to `word/_rels/document.xml.rels`, `document.xml` to
+/// `_rels/document.xml.rels`, and a custom main part keeps its own directory.
+fn relationships_part_name(part_name: &str) -> String {
+    match part_name.rsplit_once('/') {
+        Some((directory, file)) => format!("{directory}/_rels/{file}.rels"),
+        None => format!("_rels/{part_name}.rels"),
+    }
+}
+
+/// Returns the package directory of `part_name`, without a trailing slash.
+fn part_directory(part_name: &str) -> String {
+    part_name
+        .rsplit_once('/')
+        .map_or(String::new(), |(directory, _)| directory.to_owned())
+}
+
+/// Resolves an internal relationship target against the directory of its source
+/// part and returns the package part name.
+///
+/// An absolute target (`/word/header1.xml`) is taken as is, a relative target
+/// (`header1.xml`, `../alt/header2.xml`) is joined with `base_directory`. A
+/// target that leaves the package root, contains a query, a fragment or a
+/// backslash is rejected.
+fn resolve_relationship_target<'a>(
+    base_directory: &'a str,
+    raw: &'a str,
+    part: &str,
+) -> Result<String, DocxError> {
+    if raw.contains('?') || raw.contains('#') || raw.contains('\\') {
+        return Err(invalid_package(
+            part,
+            format!("invalid internal relationship Target {raw:?}"),
+        ));
+    }
+    let mut segments: Vec<&str> = Vec::new();
+    if !raw.starts_with('/') {
+        segments.extend(
+            base_directory
+                .split('/')
+                .filter(|segment| !segment.is_empty()),
+        );
+    }
+    for segment in raw.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                if segments.pop().is_none() {
+                    return Err(invalid_package(
+                        part,
+                        format!("relationship Target {raw:?} leaves the package root"),
+                    ));
+                }
+            }
+            segment => segments.push(segment),
+        }
+    }
+    if segments.is_empty() {
+        return Err(invalid_package(
+            part,
+            format!("invalid internal relationship Target {raw:?}"),
+        ));
+    }
+    let resolved = segments.join("/");
+    if resolved.starts_with('/') {
+        return Err(invalid_package(
+            part,
+            format!("invalid internal relationship Target {raw:?}"),
+        ));
+    }
+    Ok(resolved)
+}
+
+/// Parses a relationship part strictly and returns its relationships.
+///
+/// Only a `Relationships` root with empty `Relationship` children is accepted.
+/// `Id`, `Type` and `Target` are required and `TargetMode` must be `External` or
+/// `Internal` when present.
+fn parse_relationships_part(xml: &[u8], part: &str) -> Result<Vec<Relationship>, DocxError> {
+    validate_relationships_xml(xml, part)?;
+
+    let mut reader = Reader::from_reader(Cursor::new(xml));
+    let mut buffer = Vec::new();
+    let mut root_seen = false;
+    let mut root_closed = false;
+    let mut relationships = Vec::new();
+
+    loop {
+        let event = reader
+            .read_event_into(&mut buffer)
+            .map_err(|error| xml_error(part, error))?;
+        if root_closed {
+            match event {
+                Event::Eof => break,
+                Event::Decl(_) | Event::Comment(_) | Event::Text(_) | Event::CData(_) => {}
+                _ => {
+                    return Err(invalid_package(
+                        part,
+                        "markup after the Relationships root is not allowed",
+                    ));
+                }
+            }
+            buffer.clear();
+            continue;
+        }
+        match event {
+            Event::Start(element) => {
+                let name = element.name();
+                let local = local_name_in(name.as_ref(), part)?;
+                if !root_seen {
+                    if local != "Relationships" {
+                        return Err(invalid_package(
+                            part,
+                            "the root element must be Relationships",
+                        ));
+                    }
+                    root_seen = true;
+                } else {
+                    return Err(invalid_package(
+                        part,
+                        format!("unexpected element Relationships/{local}"),
+                    ));
+                }
+            }
+            Event::Empty(element) => {
+                if !root_seen {
+                    return Err(invalid_package(
+                        part,
+                        "the root Relationships element must not be empty",
+                    ));
+                }
+                let name = element.name();
+                let local = local_name_in(name.as_ref(), part)?;
+                if local != "Relationship" {
+                    return Err(invalid_package(
+                        part,
+                        format!("unexpected element Relationships/{local}"),
+                    ));
+                }
+                relationships.push(parse_relationship(&element, part)?);
+            }
+            Event::End(_) => {
+                if !root_seen {
+                    return Err(invalid_package(part, "unexpected closing element"));
+                }
+                root_closed = true;
+            }
+            Event::Eof => break,
+            // Text, CDATA, comments, declarations, DOCTYPEs and processing
+            // instructions were already checked by the discipline pass above.
+            Event::Text(_)
+            | Event::CData(_)
+            | Event::Decl(_)
+            | Event::Comment(_)
+            | Event::DocType(_)
+            | Event::PI(_) => {}
+        }
+        buffer.clear();
+    }
+
+    if !root_seen || !root_closed {
+        return Err(invalid_package(
+            part,
+            "the Relationships root element is incomplete",
+        ));
+    }
+    Ok(relationships)
+}
+
+fn parse_relationship(element: &BytesStart<'_>, part: &str) -> Result<Relationship, DocxError> {
+    let id = required_attribute(element, b"Id", part)?;
+    let relationship_type = required_attribute(element, b"Type", part)?;
+    let target = required_attribute(element, b"Target", part)?;
+    let external = match optional_attribute(element, b"TargetMode", part)? {
+        None => false,
+        Some(mode) if mode.eq_ignore_ascii_case("External") => true,
+        Some(mode) if mode.eq_ignore_ascii_case("Internal") => false,
+        Some(mode) => {
+            return Err(invalid_package(
+                part,
+                format!("invalid TargetMode {mode:?}"),
+            ));
+        }
+    };
+    Ok(Relationship {
+        id,
+        relationship_type,
+        target,
+        external,
+    })
 }
 
 /// Returns the XML digital signature parts of a package, if any.
@@ -847,6 +1445,24 @@ fn read_zip_part<R: Read + Seek>(
         });
     }
     Ok(bytes)
+}
+
+/// Reads a part that may legitimately be absent.
+///
+/// Only "entry not found" is treated as absence; any other archive error is
+/// reported so a damaged package is not mistaken for a package without the
+/// part.
+fn read_optional_zip_part<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    name: &str,
+    maximum_bytes: u64,
+) -> Result<Option<Vec<u8>>, DocxError> {
+    match archive.by_name(name) {
+        Ok(_) => {}
+        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+        Err(error) => return Err(DocxError::InvalidZip(error.to_string())),
+    }
+    read_zip_part(archive, name, maximum_bytes).map(Some)
 }
 
 #[derive(Debug, Default)]
@@ -1005,7 +1621,7 @@ fn parse_content_types(xml: &[u8]) -> Result<ContentTypes, DocxError> {
 }
 
 fn find_main_document_part(relationships_xml: &[u8]) -> Result<String, DocxError> {
-    validate_relationships_xml(relationships_xml)?;
+    validate_relationships_xml(relationships_xml, ROOT_RELATIONSHIPS_PART)?;
 
     let mut reader = Reader::from_reader(Cursor::new(relationships_xml));
     let mut buffer = Vec::new();
@@ -1075,40 +1691,40 @@ fn find_main_document_part(relationships_xml: &[u8]) -> Result<String, DocxError
     }
 }
 
-fn validate_relationships_xml(xml: &[u8]) -> Result<(), DocxError> {
+/// Checks the content discipline every relationship part must follow.
+///
+/// Only whitespace may appear between elements, and neither a DOCTYPE nor a
+/// processing instruction is accepted. Both the package relationships part and
+/// the main part's relationships part are validated here before they are
+/// interpreted.
+fn validate_relationships_xml(xml: &[u8], part: &str) -> Result<(), DocxError> {
     let mut reader = Reader::from_reader(Cursor::new(xml));
     let mut buffer = Vec::new();
     loop {
         match reader
             .read_event_into(&mut buffer)
-            .map_err(|error| xml_error(ROOT_RELATIONSHIPS_PART, error))?
+            .map_err(|error| xml_error(part, error))?
         {
             Event::Text(text) => {
-                let text = decode_text(&text, ROOT_RELATIONSHIPS_PART)?;
+                let text = decode_text(&text, part)?;
                 if !text.chars().all(char::is_whitespace) {
-                    return Err(invalid_package(
-                        ROOT_RELATIONSHIPS_PART,
-                        "unexpected text content",
-                    ));
+                    return Err(invalid_package(part, "unexpected text content"));
                 }
             }
             Event::CData(cdata) => {
                 if !cdata.iter().all(u8::is_ascii_whitespace) {
-                    return Err(invalid_package(
-                        ROOT_RELATIONSHIPS_PART,
-                        "unexpected text content",
-                    ));
+                    return Err(invalid_package(part, "unexpected text content"));
                 }
             }
             Event::DocType(_) => {
                 return Err(invalid_package(
-                    ROOT_RELATIONSHIPS_PART,
+                    part,
                     "DOCTYPE declarations are not allowed",
                 ));
             }
             Event::PI(_) => {
                 return Err(invalid_package(
-                    ROOT_RELATIONSHIPS_PART,
+                    part,
                     "processing instructions are not allowed",
                 ));
             }
@@ -1385,20 +2001,20 @@ fn optional_attribute(
     Ok(None)
 }
 
-fn split_qualified_name(qualified_name: &[u8]) -> Result<(&str, &str), DocxError> {
+/// Returns the local part of a possibly prefixed XML name.
+fn local_name_in<'a>(qualified_name: &'a [u8], part: &str) -> Result<&'a str, DocxError> {
     let qualified_name =
         std::str::from_utf8(qualified_name).map_err(|error| DocxError::InvalidXml {
-            part: "word/document.xml".to_owned(),
+            part: part.to_owned(),
             reason: error.to_string(),
         })?;
     Ok(qualified_name
         .split_once(':')
-        .map_or(("", qualified_name), |(prefix, local)| (prefix, local)))
+        .map_or(qualified_name, |(_, local)| local))
 }
 
 fn local_name(qualified_name: &[u8]) -> Result<&str, DocxError> {
-    split_qualified_name(qualified_name)
-        .map(|(_, local_name)| local_name)
+    local_name_in(qualified_name, CONTENT_TYPES_PART)
         .map_err(|_| invalid_package(CONTENT_TYPES_PART, "XML name is not UTF-8"))
 }
 
