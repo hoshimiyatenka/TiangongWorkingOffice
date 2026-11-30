@@ -21,6 +21,9 @@ unicode-segmentation = "1.12.0"
 [dev-dependencies]
 # MIT OR Apache-2.0; used only by acceptance tests to compare part hashes.
 sha2 = "0.10.9"
+# MIT OR Apache-2.0; strict XML well-formedness validation, independent of the
+# crate's own quick-xml based parser.
+roxmltree = "0.21.2"
 
 [lints.rust]
 unsafe_code = "forbid"
