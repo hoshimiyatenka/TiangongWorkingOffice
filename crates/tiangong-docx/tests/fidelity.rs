@@ -42,6 +42,8 @@ const ENDNOTES_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml";
 const COMMENTS_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml";
+const NUMBERING_CONTENT_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml";
 
 const PNG: [u8; 70] = [
     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
@@ -857,12 +859,9 @@ fn capability_detection_covers_every_optional_structure_in_the_package() {
         (CapabilityId::PlainBodyParagraphs, CapabilityState::Editable),
         (CapabilityId::CharacterStyles, CapabilityState::Editable),
         (CapabilityId::ParagraphStyles, CapabilityState::Editable),
-        (CapabilityId::Hyperlinks, CapabilityState::PreservedReadOnly),
-        (CapabilityId::Bookmarks, CapabilityState::PreservedReadOnly),
-        (
-            CapabilityId::SimpleLists,
-            CapabilityState::PreservedReadOnly,
-        ),
+        (CapabilityId::Hyperlinks, CapabilityState::Editable),
+        (CapabilityId::Bookmarks, CapabilityState::Editable),
+        (CapabilityId::SimpleLists, CapabilityState::Editable),
         (CapabilityId::Tables, CapabilityState::PreservedReadOnly),
         (
             CapabilityId::HeaderFooterText,
@@ -883,7 +882,7 @@ fn capability_detection_covers_every_optional_structure_in_the_package() {
     assert!(
         capability_of(&imported, CapabilityId::Hyperlinks)
             .message()
-            .contains("surrounding runs")
+            .contains("link targets cannot be changed")
     );
     assert!(
         capability_of(&imported, CapabilityId::Tables)
@@ -913,10 +912,11 @@ fn capability_detection_covers_every_optional_structure_in_the_package() {
     }
 
     // Only plain-text paragraphs (with bookmark, hyperlink and comment anchors)
-    // reach the editable model.
+    // reach the editable model; the hyperlink text is part of the paragraph
+    // text since tranche 2.
     assert_eq!(
         paragraph_texts(imported.document()),
-        ["styled heading", "list  text", "commented text", "tail",]
+        ["styled heading", "list link text", "commented text", "tail",]
     );
 }
 
@@ -981,45 +981,70 @@ fn editing_text_keeps_every_read_only_structure_verbatim() {
     let reopened = import_docx(Cursor::new(output_package)).unwrap();
     assert_eq!(
         paragraph_texts(reopened.document()),
-        ["STYLED HEADING", "list  text", "COMMENTED TEXT", "tail"]
+        ["STYLED HEADING", "list link text", "COMMENTED TEXT", "tail"]
     );
     // The capability list of the produced package is unchanged.
     assert_eq!(capability_ids(&reopened), capability_ids(&imported));
 }
 
-#[test]
-fn editing_text_next_to_a_hyperlink_keeps_the_hyperlink_byte_identical() {
-    let body = concat!(
-        r#"<w:p><w:r><w:t>alpha</w:t></w:r>"#,
-        r#"<w:hyperlink w:anchor="mark"><w:r><w:rPr><w:b/></w:rPr><w:t>link</w:t></w:r></w:hyperlink>"#,
-        r#"<w:r><w:t>omega</w:t></w:r></w:p>"#,
-    );
-    let source_package = build_package(body);
+// --- Workflow G, tranche 2: hyperlink text, bookmarks and simple lists ---
 
-    // An unchanged save writes every part, including the main document, as-is.
-    let unchanged = import_docx(Cursor::new(source_package.clone())).unwrap();
-    let mut unchanged_output = Cursor::new(Vec::new());
-    unchanged
-        .write_fidelity_copy(&mut unchanged_output)
-        .unwrap();
-    let unchanged_entries = read_entries(&unchanged_output.into_inner());
-    for (name, contents) in &read_entries(&source_package) {
+/// Returns the first `<w:hyperlink ...>` open tag of a main document, so a test
+/// can compare it byte-for-byte across a save.
+fn first_hyperlink_open_tag(main: &str) -> &str {
+    let start = main
+        .find("<w:hyperlink")
+        .expect("the fixture contains a hyperlink");
+    let end = start
+        + main[start..]
+            .find('>')
+            .expect("the hyperlink open tag is closed");
+    &main[start..=end]
+}
+
+/// Saves an unchanged import and asserts that every part, including the main
+/// document, stays byte-identical.
+fn assert_unchanged_save_keeps_every_part(source_package: &[u8]) {
+    let imported = import_docx(Cursor::new(source_package.to_vec())).unwrap();
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_entries = read_entries(&output.into_inner());
+    let source_entries = read_entries(source_package);
+    assert_eq!(entry_names(&output_entries), entry_names(&source_entries));
+    for (name, contents) in &source_entries {
         assert_eq!(
-            sha256_hex(entry(&unchanged_entries, name)),
+            sha256_hex(entry(&output_entries, name)),
             sha256_hex(contents),
             "part {name} changed during an unchanged save"
         );
     }
+}
+
+fn hyperlink_body() -> &'static str {
+    concat!(
+        r#"<w:p><w:r><w:t>alpha</w:t></w:r>"#,
+        r#"<w:hyperlink w:anchor="mark"><w:r><w:rPr><w:b/></w:rPr><w:t>link</w:t></w:r></w:hyperlink>"#,
+        r#"<w:r><w:t>omega</w:t></w:r></w:p>"#,
+    )
+}
+
+#[test]
+fn hyperlink_text_is_editable_and_edits_before_inside_and_after_keep_the_link_bytes() {
+    let source_package = build_package(hyperlink_body());
+    assert_unchanged_save_keeps_every_part(&source_package);
 
     let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
     assert_eq!(
         paragraph_texts(imported.document()),
-        ["alphaomega"],
-        "hyperlink text is not exposed for editing"
+        ["alphalinkomega"],
+        "hyperlink text is part of the paragraph text"
     );
-    assert_eq!(
-        capability_of(&imported, CapabilityId::Hyperlinks).state(),
-        CapabilityState::PreservedReadOnly
+    let hyperlinks = capability_of(&imported, CapabilityId::Hyperlinks);
+    assert_eq!(hyperlinks.state(), CapabilityState::Editable);
+    assert!(
+        hyperlinks
+            .message()
+            .contains("link targets cannot be changed")
     );
 
     let mut editor = Editor::new(imported.document().clone());
@@ -1029,37 +1054,227 @@ fn editing_text_next_to_a_hyperlink_keeps_the_hyperlink_byte_identical() {
             "ALPHA",
         )
         .unwrap();
-    editor.insert(TextPosition::new(0, 10), "TAIL").unwrap();
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(0, 5), TextPosition::new(0, 9)),
+            "LINK",
+        )
+        .unwrap();
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(0, 9), TextPosition::new(0, 14)),
+            "OMEGA",
+        )
+        .unwrap();
     imported.replace_document(editor.into_document());
 
     let mut output = Cursor::new(Vec::new());
     imported.write_fidelity_copy(&mut output).unwrap();
     let output_package = output.into_inner();
-
     assert_only_expected_text_changed(
         &source_package,
         &output_package,
         &[
             ("<w:t>alpha</w:t>", "<w:t>ALPHA</w:t>"),
-            ("<w:t>omega</w:t>", "<w:t>omegaTAIL</w:t>"),
+            ("<w:t>link</w:t>", "<w:t>LINK</w:t>"),
+            ("<w:t>omega</w:t>", "<w:t>OMEGA</w:t>"),
         ],
     );
+
+    let source_main =
+        String::from_utf8(entry(&read_entries(&source_package), "word/document.xml").to_vec())
+            .unwrap();
+    let output_main =
+        String::from_utf8(entry(&read_entries(&output_package), "word/document.xml").to_vec())
+            .unwrap();
+    let open_tag = first_hyperlink_open_tag(&source_main);
+    assert_eq!(
+        output_main.matches(open_tag).count(),
+        1,
+        "the hyperlink open tag changed: {output_main}"
+    );
+    assert!(
+        output_main.contains(
+            r#"<w:hyperlink w:anchor="mark"><w:r><w:rPr><w:b/></w:rPr><w:t>LINK</w:t></w:r></w:hyperlink>"#
+        ),
+        "the hyperlink subtree changed: {output_main}"
+    );
+    assert_eq!(
+        output_main.matches("<w:hyperlink").count(),
+        1,
+        "{output_main}"
+    );
+    assert_eq!(
+        output_main.matches("</w:hyperlink>").count(),
+        1,
+        "{output_main}"
+    );
+
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(paragraph_texts(reopened.document()), ["ALPHALINKOMEGA"]);
+    assert_eq!(
+        capability_of(&reopened, CapabilityId::Hyperlinks).state(),
+        CapabilityState::Editable
+    );
+}
+
+#[test]
+fn caret_at_a_hyperlink_boundary_types_into_the_slot_that_starts_there() {
+    // A caret offset that falls exactly on a text-node boundary belongs to the
+    // slot that begins at that offset, matching the writer's slot distribution.
+    // The hyperlink's left edge therefore types inside the link...
+    let source_package = build_package(hyperlink_body());
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    let mut editor = Editor::new(imported.document().clone());
+    editor.insert(TextPosition::new(0, 5), "X").unwrap();
+    imported.replace_document(editor.into_document());
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_only_expected_text_changed(
+        &source_package,
+        &output_package,
+        &[("<w:t>link</w:t>", "<w:t>Xlink</w:t>")],
+    );
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(paragraph_texts(reopened.document()), ["alphaXlinkomega"]);
+
+    // ...while its right edge belongs to the following run outside the link.
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    let mut editor = Editor::new(imported.document().clone());
+    editor.insert(TextPosition::new(0, 9), "X").unwrap();
+    imported.replace_document(editor.into_document());
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_only_expected_text_changed(
+        &source_package,
+        &output_package,
+        &[("<w:t>omega</w:t>", "<w:t>Xomega</w:t>")],
+    );
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(paragraph_texts(reopened.document()), ["alphalinkXomega"]);
+}
+
+#[test]
+fn deleting_all_hyperlink_text_keeps_an_empty_hyperlink_element() {
+    let source_package = build_package(hyperlink_body());
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    let mut editor = Editor::new(imported.document().clone());
+    editor
+        .delete(TextRange::new(
+            TextPosition::new(0, 5),
+            TextPosition::new(0, 9),
+        ))
+        .unwrap();
+    imported.replace_document(editor.into_document());
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_only_expected_text_changed(
+        &source_package,
+        &output_package,
+        &[("<w:t>link</w:t>", "<w:t></w:t>")],
+    );
+
     let output_main =
         String::from_utf8(entry(&read_entries(&output_package), "word/document.xml").to_vec())
             .unwrap();
     assert!(
         output_main.contains(
-            r#"<w:hyperlink w:anchor="mark"><w:r><w:rPr><w:b/></w:rPr><w:t>link</w:t></w:r></w:hyperlink>"#
+            r#"<w:hyperlink w:anchor="mark"><w:r><w:rPr><w:b/></w:rPr><w:t></w:t></w:r></w:hyperlink>"#
         ),
-        "the hyperlink markup changed: {output_main}"
+        "the empty hyperlink element was removed or rewritten: {output_main}"
+    );
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(paragraph_texts(reopened.document()), ["alphaomega"]);
+}
+
+#[test]
+fn replacing_text_across_the_hyperlink_boundary_keeps_the_link_element() {
+    let source_package = build_package(hyperlink_body());
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    let mut editor = Editor::new(imported.document().clone());
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(0, 3), TextPosition::new(0, 7)),
+            "X",
+        )
+        .unwrap();
+    imported.replace_document(editor.into_document());
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_only_expected_text_changed(
+        &source_package,
+        &output_package,
+        &[
+            ("<w:t>alpha</w:t>", "<w:t>alpX</w:t>"),
+            ("<w:t>link</w:t>", "<w:t>nk</w:t>"),
+        ],
     );
 
-    let reopened = import_docx(Cursor::new(output_package)).unwrap();
-    assert_eq!(paragraph_texts(reopened.document()), ["ALPHAomegaTAIL"]);
+    let source_main =
+        String::from_utf8(entry(&read_entries(&source_package), "word/document.xml").to_vec())
+            .unwrap();
+    let output_main =
+        String::from_utf8(entry(&read_entries(&output_package), "word/document.xml").to_vec())
+            .unwrap();
     assert_eq!(
-        capability_of(&reopened, CapabilityId::Hyperlinks).state(),
-        CapabilityState::PreservedReadOnly
+        output_main
+            .matches(first_hyperlink_open_tag(&source_main))
+            .count(),
+        1,
+        "{output_main}"
     );
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(paragraph_texts(reopened.document()), ["alpXnkomega"]);
+}
+
+#[test]
+fn hyperlink_with_a_relationship_id_keeps_the_rid_and_the_relationships_part() {
+    let body = concat!(
+        r#"<w:p><w:r><w:t>see </w:t></w:r>"#,
+        r#"<w:hyperlink r:id="rId9" w:history="1"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>example</w:t></w:r></w:hyperlink></w:p>"#,
+    );
+    let source_package = build_package(body);
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(paragraph_texts(imported.document()), ["see example"]);
+    assert_eq!(
+        capability_of(&imported, CapabilityId::Hyperlinks).state(),
+        CapabilityState::Editable
+    );
+
+    let mut editor = Editor::new(imported.document().clone());
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(0, 4), TextPosition::new(0, 11)),
+            "sample",
+        )
+        .unwrap();
+    imported.replace_document(editor.into_document());
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    // The helper also hashes every non-main part, including document.xml.rels.
+    assert_only_expected_text_changed(
+        &source_package,
+        &output_package,
+        &[("<w:t>example</w:t>", "<w:t>sample</w:t>")],
+    );
+
+    let output_main =
+        String::from_utf8(entry(&read_entries(&output_package), "word/document.xml").to_vec())
+            .unwrap();
+    assert!(
+        output_main.contains(r#"<w:hyperlink r:id="rId9" w:history="1">"#),
+        "the relationship id or the hyperlink attributes changed: {output_main}"
+    );
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(paragraph_texts(reopened.document()), ["see sample"]);
 }
 
 #[test]
@@ -1075,10 +1290,9 @@ fn editing_text_next_to_bookmarks_keeps_the_bookmark_markup_byte_identical() {
     let source_package = build_package(body);
     let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
     assert_eq!(paragraph_texts(imported.document()), ["alphabetaomega"]);
-    assert_eq!(
-        capability_of(&imported, CapabilityId::Bookmarks).state(),
-        CapabilityState::PreservedReadOnly
-    );
+    let bookmarks = capability_of(&imported, CapabilityId::Bookmarks);
+    assert_eq!(bookmarks.state(), CapabilityState::Editable);
+    assert!(bookmarks.message().contains("cannot be renamed"));
 
     let mut editor = Editor::new(imported.document().clone());
     editor
@@ -1115,6 +1329,379 @@ fn editing_text_next_to_bookmarks_keeps_the_bookmark_markup_byte_identical() {
     }
     let reopened = import_docx(Cursor::new(output_package)).unwrap();
     assert_eq!(paragraph_texts(reopened.document()), ["alphaBETAomega"]);
+}
+
+#[test]
+fn editing_before_and_after_bookmarks_keeps_every_marker_byte_identical() {
+    let body = concat!(
+        r#"<w:p><w:bookmarkStart w:id="1" w:name="a"/>"#,
+        r#"<w:r><w:t>before</w:t></w:r><w:bookmarkEnd w:id="1"/>"#,
+        r#"<w:r><w:t>middle</w:t></w:r>"#,
+        r#"<w:bookmarkStart w:id="2" w:name="b"/>"#,
+        r#"<w:r><w:t>after</w:t></w:r><w:bookmarkEnd w:id="2"/></w:p>"#,
+    );
+    let source_package = build_package(body);
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(paragraph_texts(imported.document()), ["beforemiddleafter"]);
+
+    let mut editor = Editor::new(imported.document().clone());
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(0, 0), TextPosition::new(0, 6)),
+            "BEFORE",
+        )
+        .unwrap();
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(0, 12), TextPosition::new(0, 17)),
+            "AFTER",
+        )
+        .unwrap();
+    imported.replace_document(editor.into_document());
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_only_expected_text_changed(
+        &source_package,
+        &output_package,
+        &[
+            ("<w:t>before</w:t>", "<w:t>BEFORE</w:t>"),
+            ("<w:t>after</w:t>", "<w:t>AFTER</w:t>"),
+        ],
+    );
+
+    let output_main =
+        String::from_utf8(entry(&read_entries(&output_package), "word/document.xml").to_vec())
+            .unwrap();
+    for marker in [
+        r#"<w:bookmarkStart w:id="1" w:name="a"/>"#,
+        r#"<w:bookmarkEnd w:id="1"/>"#,
+        r#"<w:bookmarkStart w:id="2" w:name="b"/>"#,
+        r#"<w:bookmarkEnd w:id="2"/>"#,
+    ] {
+        assert_eq!(
+            output_main.matches(marker).count(),
+            1,
+            "bookmark markup {marker} changed: {output_main}"
+        );
+    }
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(paragraph_texts(reopened.document()), ["BEFOREmiddleAFTER"]);
+}
+
+#[test]
+fn deleting_text_across_a_bookmark_boundary_keeps_both_markers() {
+    let body = concat!(
+        r#"<w:p><w:r><w:t>abc</w:t></w:r>"#,
+        r#"<w:bookmarkStart w:id="5" w:name="edge"/>"#,
+        r#"<w:bookmarkEnd w:id="5"/>"#,
+        r#"<w:r><w:t>def</w:t></w:r></w:p>"#,
+    );
+    let source_package = build_package(body);
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    let mut editor = Editor::new(imported.document().clone());
+    editor
+        .delete(TextRange::new(
+            TextPosition::new(0, 2),
+            TextPosition::new(0, 4),
+        ))
+        .unwrap();
+    imported.replace_document(editor.into_document());
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_only_expected_text_changed(
+        &source_package,
+        &output_package,
+        &[
+            ("<w:t>abc</w:t>", "<w:t>ab</w:t>"),
+            ("<w:t>def</w:t>", "<w:t>ef</w:t>"),
+        ],
+    );
+
+    let output_main =
+        String::from_utf8(entry(&read_entries(&output_package), "word/document.xml").to_vec())
+            .unwrap();
+    assert!(
+        output_main.contains(
+            r#"<w:t>ab</w:t></w:r><w:bookmarkStart w:id="5" w:name="edge"/><w:bookmarkEnd w:id="5"/><w:r><w:t>ef</w:t>"#
+        ),
+        "a bookmark marker moved when text was deleted across it: {output_main}"
+    );
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(paragraph_texts(reopened.document()), ["abef"]);
+}
+
+#[test]
+fn a_bookmark_marker_between_two_runs_of_the_edited_text_survives() {
+    let body = concat!(
+        r#"<w:p><w:r><w:t>he</w:t></w:r>"#,
+        r#"<w:r><w:bookmarkStart w:id="3" w:name="mid"/><w:t>aded</w:t></w:r>"#,
+        r#"<w:bookmarkEnd w:id="3"/>"#,
+        r#"<w:r><w:t>tail</w:t></w:r></w:p>"#,
+    );
+    let source_package = build_package(body);
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(paragraph_texts(imported.document()), ["headedtail"]);
+
+    let mut editor = Editor::new(imported.document().clone());
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(0, 0), TextPosition::new(0, 6)),
+            "HEADED",
+        )
+        .unwrap();
+    imported.replace_document(editor.into_document());
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_only_expected_text_changed(
+        &source_package,
+        &output_package,
+        &[
+            ("<w:t>he</w:t>", "<w:t>HEADED</w:t>"),
+            ("<w:t>aded</w:t>", "<w:t></w:t>"),
+        ],
+    );
+
+    let output_main =
+        String::from_utf8(entry(&read_entries(&output_package), "word/document.xml").to_vec())
+            .unwrap();
+    assert!(
+        output_main.contains(r#"<w:r><w:bookmarkStart w:id="3" w:name="mid"/><w:t></w:t></w:r>"#),
+        "the bookmark marker inside the emptied run moved: {output_main}"
+    );
+    assert_eq!(
+        output_main.matches(r#"<w:bookmarkEnd w:id="3"/>"#).count(),
+        1,
+        "{output_main}"
+    );
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(paragraph_texts(reopened.document()), ["HEADEDtail"]);
+}
+
+#[test]
+fn list_text_edits_keep_num_pr_and_the_numbering_part_byte_identical() {
+    let body = concat!(
+        r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>bullet item</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="2"/></w:numPr><w:ind w:left="720"/></w:pPr><w:r><w:t>numbered item</w:t></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t>plain paragraph</w:t></w:r></w:p>"#,
+    );
+    let numbering = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="{W_NS}"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#
+    );
+    let source_package = build_package_with_parts(
+        &document_xml(body),
+        &[(
+            "word/numbering.xml",
+            NUMBERING_CONTENT_TYPE,
+            numbering.as_bytes(),
+        )],
+    );
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["bullet item", "numbered item", "plain paragraph"]
+    );
+    let lists = capability_of(&imported, CapabilityId::SimpleLists);
+    assert_eq!(lists.state(), CapabilityState::Editable);
+    assert!(lists.message().contains("w:numPr"));
+    assert!(lists.message().contains("not supported"));
+
+    let mut editor = Editor::new(imported.document().clone());
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(0, 0), TextPosition::new(0, 11)),
+            "BULLET ITEM",
+        )
+        .unwrap();
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(1, 0), TextPosition::new(1, 13)),
+            "NUMBERED ITEM",
+        )
+        .unwrap();
+    imported.replace_document(editor.into_document());
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    // This also hashes word/numbering.xml and every other non-main part.
+    assert_only_expected_text_changed(
+        &source_package,
+        &output_package,
+        &[
+            ("<w:t>bullet item</w:t>", "<w:t>BULLET ITEM</w:t>"),
+            ("<w:t>numbered item</w:t>", "<w:t>NUMBERED ITEM</w:t>"),
+        ],
+    );
+
+    let output_main =
+        String::from_utf8(entry(&read_entries(&output_package), "word/document.xml").to_vec())
+            .unwrap();
+    for preserved in [
+        r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#,
+        r#"<w:numPr><w:ilvl w:val="1"/><w:numId w:val="2"/></w:numPr>"#,
+        r#"<w:ind w:left="720"/>"#,
+    ] {
+        assert_eq!(
+            output_main.matches(preserved).count(),
+            1,
+            "list property {preserved} changed: {output_main}"
+        );
+    }
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["BULLET ITEM", "NUMBERED ITEM", "plain paragraph"]
+    );
+
+    // Adding or removing list paragraphs is a structural edit: the paragraph
+    // count check rejects it before any XML is written.
+    imported.document_mut().push_empty_paragraph();
+    let error = imported
+        .write_fidelity_copy(&mut Cursor::new(Vec::new()))
+        .unwrap_err();
+    assert!(
+        matches!(error, DocxError::UnsupportedFidelityEdit(_)),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_hyperlink_with_a_drawing_keeps_its_paragraph_out_of_the_model() {
+    let body = concat!(
+        r#"<w:p><w:r><w:t>first</w:t></w:r></w:p>"#,
+        r#"<w:p><w:hyperlink w:anchor="x"><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="914400"/><wp:docPr id="1" name="Picture 1"/></wp:inline></w:drawing></w:r></w:hyperlink></w:p>"#,
+        r#"<w:p><w:r><w:t>last</w:t></w:r></w:p>"#,
+    );
+    let source_package = build_package(body);
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["first", "last"],
+        "a hyperlink that contains a drawing keeps its paragraph read-only"
+    );
+    assert_eq!(
+        capability_of(&imported, CapabilityId::Hyperlinks).state(),
+        CapabilityState::Editable
+    );
+    assert_eq!(
+        capability_of(&imported, CapabilityId::Drawings).state(),
+        CapabilityState::Unsupported
+    );
+    let warnings = imported
+        .warnings()
+        .iter()
+        .map(tiangong_docx::FidelityWarning::message)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        warnings.contains("drawing or embedded object"),
+        "{warnings}"
+    );
+
+    // The preserved paragraph is still written byte-for-byte when the editable
+    // paragraphs change.
+    imported.document_mut().paragraphs_mut()[1].push_text(" edited");
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_only_expected_text_changed(
+        &source_package,
+        &output_package,
+        &[("<w:t>last</w:t>", "<w:t>last edited</w:t>")],
+    );
+
+    // Any structural edit is rejected, including a merge that would rewrite the
+    // preserved paragraph's position.
+    let mut editor = Editor::new(imported.document().clone());
+    editor.merge_paragraph(0).unwrap();
+    imported.replace_document(editor.into_document());
+    let error = imported
+        .write_fidelity_copy(&mut Cursor::new(Vec::new()))
+        .unwrap_err();
+    assert!(
+        matches!(error, DocxError::UnsupportedFidelityEdit(_)),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_hyperlink_with_a_field_keeps_its_paragraph_out_of_the_model() {
+    let body = concat!(
+        r#"<w:p><w:r><w:t>first</w:t></w:r></w:p>"#,
+        r#"<w:p><w:hyperlink w:anchor="x"><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:hyperlink></w:p>"#,
+        r#"<w:p><w:r><w:t>last</w:t></w:r></w:p>"#,
+    );
+    let source_package = build_package(body);
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(paragraph_texts(imported.document()), ["first", "last"]);
+    assert_eq!(
+        capability_of(&imported, CapabilityId::Fields).state(),
+        CapabilityState::Unsupported
+    );
+    let warnings = imported
+        .warnings()
+        .iter()
+        .map(tiangong_docx::FidelityWarning::message)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(warnings.contains("a field"), "{warnings}");
+    assert_unchanged_save_keeps_every_part(&source_package);
+
+    imported.document_mut().push_empty_paragraph();
+    let error = imported
+        .write_fidelity_copy(&mut Cursor::new(Vec::new()))
+        .unwrap_err();
+    assert!(
+        matches!(error, DocxError::UnsupportedFidelityEdit(_)),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn tranche_2_reports_hyperlinks_bookmarks_and_simple_lists_as_editable() {
+    let body = concat!(
+        r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>"#,
+        r#"<w:bookmarkStart w:id="1" w:name="m"/>"#,
+        r#"<w:r><w:t>list </w:t></w:r>"#,
+        r#"<w:hyperlink w:anchor="m"><w:r><w:t>link</w:t></w:r></w:hyperlink>"#,
+        r#"<w:bookmarkEnd w:id="1"/></w:p>"#,
+    );
+    let imported = import_docx(Cursor::new(build_package(body))).unwrap();
+    for (id, expected_fragment) in [
+        (CapabilityId::Hyperlinks, "link targets cannot be changed"),
+        (CapabilityId::Bookmarks, "cannot be renamed"),
+        (CapabilityId::SimpleLists, "w:numPr"),
+    ] {
+        let capability = capability_of(&imported, id);
+        assert_eq!(capability.state(), CapabilityState::Editable, "{id}");
+        assert!(capability.state().is_editable(), "{id}");
+        assert!(
+            capability.message().contains(expected_fragment),
+            "{id}: {}",
+            capability.message()
+        );
+    }
+    // Structures that remain read-only or unsupported keep their state.
+    for absent in [
+        CapabilityId::Tables,
+        CapabilityId::HeaderFooterText,
+        CapabilityId::FootnotesEndnotes,
+        CapabilityId::Comments,
+        CapabilityId::TrackedRevisions,
+        CapabilityId::Fields,
+        CapabilityId::Drawings,
+        CapabilityId::Equations,
+    ] {
+        assert!(imported.capability(absent).is_none(), "{absent} reported");
+    }
+    assert_eq!(paragraph_texts(imported.document()), ["list link"]);
 }
 
 #[test]

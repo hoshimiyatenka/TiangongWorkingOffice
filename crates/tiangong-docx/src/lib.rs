@@ -34,9 +34,10 @@
 //! Regions that cannot be written back reliably (fields, tracked revisions,
 //! drawings, equations, note references) are preserved verbatim but reported
 //! through [`ImportedDocx::warnings`], together with XML digital signatures,
-//! which any rewrite invalidates. Hyperlinks, bookmarks, comment anchors and
-//! list numbering are preserved the same way while the plain text around them
-//! stays editable.
+//! which any rewrite invalidates. Hyperlink markup, bookmark markers, comment
+//! anchors and list numbering are preserved byte-for-byte while their text — the
+//! link text, the text inside and around bookmark ranges, and list paragraph
+//! text — stays editable.
 //!
 //! [`ImportedDocx::capabilities`] is the structured view of that editable
 //! scope: each optional structure has a stable [`CapabilityId`], a
