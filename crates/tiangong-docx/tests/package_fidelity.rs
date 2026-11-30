@@ -694,7 +694,6 @@ fn import_error_cases_report_specific_variants_and_create_no_output() {
 }
 
 #[test]
-#[ignore = "known kernel gap: write_faithful_package never copies the source ZIP archive comment"]
 fn source_zip_archive_comment_is_preserved() {
     let parts = package_parts(DEFAULT_MAIN_PART, &document_xml(RICH_BODY));
     let source_package = zip_parts_with_comment(&parts, producer_method, Some(PACKAGE_COMMENT));

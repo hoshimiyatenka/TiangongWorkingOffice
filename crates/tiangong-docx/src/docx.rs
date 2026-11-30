@@ -334,7 +334,12 @@ fn write_faithful_package<W: Write + Seek>(
     let main_unchanged = main_xml == source.main_xml.as_slice();
     let mut archive = ZipArchive::new(Cursor::new(source.package.as_slice()))
         .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
+    // A raw_copied entry carries its own data, but the archive-level comment lives
+    // in the central directory, so copy it explicitly to keep an unchanged save
+    // byte-identical at the container level.
+    let archive_comment = archive.comment().to_vec();
     let mut zip = ZipWriter::new(writer);
+    zip.set_raw_comment(archive_comment.into_boxed_slice());
     for index in 0..archive.len() {
         let file = archive
             .by_index_raw(index)
