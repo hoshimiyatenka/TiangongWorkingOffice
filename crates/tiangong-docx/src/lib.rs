@@ -35,9 +35,12 @@
 //! drawings, equations, note references) are preserved verbatim but reported
 //! through [`ImportedDocx::warnings`], together with XML digital signatures,
 //! which any rewrite invalidates. Hyperlink markup, bookmark markers, comment
-//! anchors and list numbering are preserved byte-for-byte while their text — the
-//! link text, the text inside and around bookmark ranges, and list paragraph
-//! text — stays editable.
+//! anchors, list numbering and table structure are preserved byte-for-byte
+//! while their text — the link text, the text inside and around bookmark
+//! ranges, list paragraph text, and table cell paragraph text — stays editable.
+//! A table cell paragraph is one model paragraph per document paragraph and is
+//! addressed by its position in document order; its `w:pPr`/`w:rPr` and the
+//! whole table markup around it are copied verbatim.
 //!
 //! [`ImportedDocx::capabilities`] is the structured view of that editable
 //! scope: each optional structure has a stable [`CapabilityId`], a

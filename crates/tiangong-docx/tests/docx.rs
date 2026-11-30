@@ -169,7 +169,7 @@ fn reports_missing_office_document_relationship() {
 }
 
 #[test]
-fn preserves_table_as_opaque_content_instead_of_flattening_it() {
+fn table_cell_paragraphs_enter_the_model_without_touching_the_table_markup() {
     let body =
         r#"<w:tbl><w:tr><w:tc><w:p><w:r><w:t>table cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
     let package = test_package(
@@ -177,9 +177,20 @@ fn preserves_table_as_opaque_content_instead_of_flattening_it() {
         Some("word/document.xml"),
         &document_xml(body),
     );
-    let imported = import_docx(Cursor::new(package)).unwrap();
-    assert!(imported.document().paragraphs().is_empty());
+    let imported = import_docx(Cursor::new(package.clone())).unwrap();
+    // Since workflow G tranche 3 a cell paragraph is an ordinary model
+    // paragraph; the table structure around it is markup, not content, so it
+    // never becomes a paragraph of its own and produces no warning.
+    let paragraphs = imported.document().paragraphs();
+    assert_eq!(paragraphs.len(), 1);
+    assert_eq!(paragraphs[0].runs()[0].text(), "table cell");
     assert!(imported.warnings().is_empty());
+
+    // An unchanged save keeps the whole table element byte-identical.
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let saved = read_part(&output.into_inner(), "word/document.xml");
+    assert!(saved.contains(body), "{saved}");
 }
 
 #[test]

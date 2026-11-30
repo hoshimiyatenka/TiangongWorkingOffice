@@ -7,16 +7,17 @@
 //! Mapping between the editable plain-text model and the original main
 //! document XML.
 //!
-//! Only ordinary body paragraphs whose inline content is plain text are
-//! exposed for editing. Their byte spans and text-node positions are recorded
+//! Only paragraphs whose inline content is plain text are exposed for editing:
+//! ordinary body paragraphs and, since workflow G tranche 3, the paragraphs
+//! inside table cells. Their byte spans and text-node positions are recorded
 //! so a save can rewrite just the changed text nodes and copy every other byte
 //! of the original package.
 //!
-//! Tables, drawings, fields, tracked revisions, equations, note references and
-//! other structures are preserved verbatim but are not editable. Each such body
-//! paragraph produces a [`FidelityWarning`]. Bookmarks and comment anchors are
-//! tolerated inside an editable paragraph: their markup is copied verbatim while
-//! the surrounding plain-text runs stay editable.
+//! Drawings, fields, tracked revisions, equations, note references and other
+//! structures are preserved verbatim but are not editable. Each such paragraph
+//! produces a [`FidelityWarning`]. Bookmarks and comment anchors are tolerated
+//! inside an editable paragraph: their markup is copied verbatim while the
+//! surrounding plain-text runs stay editable.
 //!
 //! A `w:hyperlink` is a transparent container. Its open and close tags and all
 //! of its attributes (`r:id`, `w:anchor`, `w:history`) stay outside every text
@@ -25,6 +26,19 @@
 //! markup is copied byte-for-byte. Elements inside the hyperlink that are not
 //! supported (a drawing, a field, a smart tag, a nested paragraph) still keep
 //! the whole paragraph out of the model.
+//!
+//! Table structure containers are transparent in the same way. `w:tbl`,
+//! `w:tr` and `w:tc` only carry markup; every `w:p` inside a `w:tc` becomes an
+//! ordinary paragraph with its own template, so cell text is one model
+//! paragraph per document paragraph and is addressed by document order. The
+//! table open and close tags, `w:tblPr`, `w:tblGrid`, `w:trPr` and `w:tcPr`
+//! (widths, merges, borders, shading, table styles) stay outside every text
+//! slot and are copied byte-for-byte; a template therefore lies strictly inside
+//! the enclosing table bytes and the save copies the gaps verbatim. Nested
+//! tables are traversed recursively. Markup that cannot be traversed safely
+//! (`w:sdt`, `w:customXml`, `w:altChunk`, non-Word elements) keeps the whole
+//! enclosing table out of the model, drops the cell paragraphs it already
+//! collected and produces a warning.
 //!
 //! The same scan records which optional structures are present so
 //! [`crate::ImportedDocx::capabilities`] can report them as structured
@@ -571,6 +585,13 @@ enum Node {
     /// while its children are treated as ordinary paragraph children. Only
     /// `w:hyperlink` uses it today.
     Transparent(usize),
+    /// A table structure container (`w:tbl`). It owns one [`TableFrame`] so a
+    /// cell paragraph can be dropped again when the table turns out to contain
+    /// markup that cannot be traversed safely.
+    Table(usize),
+    /// A table row or cell (`w:tr`, `w:tc`). It only carries markup; children
+    /// are dispatched like table children of the frame it names.
+    TableGroup(usize),
     Opaque(Option<usize>),
 }
 
@@ -585,6 +606,8 @@ enum Parent {
     RunProps(usize),
     Text,
     Transparent(usize),
+    Table(usize),
+    TableGroup(usize),
     Opaque(Option<usize>),
 }
 
@@ -599,6 +622,8 @@ fn parent_of(node: Option<Node>) -> Parent {
         Some(Node::RunProps(capture)) => Parent::RunProps(capture),
         Some(Node::Text(_)) => Parent::Text,
         Some(Node::Transparent(capture)) => Parent::Transparent(capture),
+        Some(Node::Table(frame)) => Parent::Table(frame),
+        Some(Node::TableGroup(frame)) => Parent::TableGroup(frame),
         Some(Node::Opaque(capture)) => Parent::Opaque(capture),
     }
 }
@@ -612,14 +637,30 @@ fn current_capture(nodes: &[Node]) -> Option<usize> {
         | Node::Text(capture)
         | Node::Transparent(capture) => Some(*capture),
         Node::Opaque(Some(capture)) => Some(*capture),
-        Node::Opaque(None) | Node::Document | Node::Body => None,
+        Node::Opaque(None) | Node::Document | Node::Body | Node::Table(_) | Node::TableGroup(_) => {
+            None
+        }
     }
+}
+
+/// One `w:tbl` being traversed.
+///
+/// The marks record how many model paragraphs and templates existed before the
+/// table started, so table-level markup that cannot be traversed safely can
+/// remove the cell paragraphs again and keep the whole table verbatim.
+struct TableFrame {
+    paragraph_mark: usize,
+    template_mark: usize,
+    poisoned: bool,
 }
 
 #[derive(Debug, Clone)]
 struct ParagraphCapture {
     start: usize,
     qualified_name: String,
+    /// `true` when the paragraph lives inside a `w:tc`, so warnings can name it
+    /// as a table cell paragraph instead of a body paragraph.
+    in_table: bool,
     editable: bool,
     runs: Vec<TextRun>,
     run_text: Option<String>,
@@ -628,10 +669,11 @@ struct ParagraphCapture {
 }
 
 impl ParagraphCapture {
-    fn new(start: usize, qualified_name: String) -> Self {
+    fn new(start: usize, qualified_name: String, in_table: bool) -> Self {
         Self {
             start,
             qualified_name,
+            in_table,
             editable: true,
             runs: Vec::new(),
             run_text: None,
@@ -654,6 +696,7 @@ struct Parser<'a> {
     nodes: Vec<Node>,
     scopes: Vec<Vec<(String, String)>>,
     captures: Vec<Option<ParagraphCapture>>,
+    tables: Vec<TableFrame>,
     draft: Option<TextDraft>,
     templates: Vec<ParagraphTemplate>,
     warnings: Vec<FidelityWarning>,
@@ -682,6 +725,7 @@ impl<'a> Parser<'a> {
             nodes: Vec::new(),
             scopes: Vec::new(),
             captures: Vec::new(),
+            tables: Vec::new(),
             draft: None,
             templates: Vec::new(),
             warnings: Vec::new(),
@@ -784,10 +828,10 @@ impl<'a> Parser<'a> {
             }
             Parent::Body => {
                 if is_word_namespace(namespace.as_deref()) && local == "p" {
-                    Node::Paragraph(self.new_paragraph(start, qualified_name))
-                } else if is_word_namespace(namespace.as_deref())
-                    && matches!(local.as_str(), "tbl" | "sectPr")
-                {
+                    Node::Paragraph(self.new_paragraph(start, qualified_name, false))
+                } else if is_word_namespace(namespace.as_deref()) && local == "tbl" {
+                    Node::Table(self.new_table())
+                } else if is_word_namespace(namespace.as_deref()) && local == "sectPr" {
                     Node::Opaque(None)
                 } else {
                     self.warnings.push(FidelityWarning::new(format!(
@@ -804,6 +848,9 @@ impl<'a> Parser<'a> {
             // while unsupported children still disable its host paragraph.
             Parent::Paragraph(capture) | Parent::Transparent(capture) => {
                 self.start_paragraph_child(&local, namespace.as_deref(), capture)?
+            }
+            Parent::Table(frame) | Parent::TableGroup(frame) => {
+                self.start_table_child(&local, &qualified_name, namespace.as_deref(), frame, start)?
             }
             Parent::Run(capture) => {
                 self.start_run_child(&local, namespace.as_deref(), capture, start, end)?
@@ -851,7 +898,7 @@ impl<'a> Parser<'a> {
             }
             Parent::Body => {
                 if is_word_namespace(namespace.as_deref()) && local == "p" {
-                    self.add_empty_paragraph(start, end, qualified_name);
+                    self.add_empty_paragraph(start, end, qualified_name, false);
                 } else if !(is_word_namespace(namespace.as_deref())
                     && matches!(local.as_str(), "tbl" | "sectPr"))
                 {
@@ -859,6 +906,16 @@ impl<'a> Parser<'a> {
                         "body block <{qualified_name}> is preserved unchanged and is not editable"
                     )));
                 }
+            }
+            Parent::Table(frame) | Parent::TableGroup(frame) => {
+                self.empty_table_child(
+                    &local,
+                    &qualified_name,
+                    namespace.as_deref(),
+                    frame,
+                    start,
+                    end,
+                );
             }
             Parent::Paragraph(capture) | Parent::Transparent(capture) => {
                 self.empty_paragraph_child(&local, namespace.as_deref(), capture);
@@ -889,6 +946,9 @@ impl<'a> Parser<'a> {
             // Closing a transparent container needs no state change: every
             // child already contributed its text slot or its warning.
             Node::Transparent(_) => Ok(()),
+            // Table containers only group markup; their cell paragraphs were
+            // completed (or dropped) as they closed.
+            Node::Table(_) | Node::TableGroup(_) => Ok(()),
             Node::Body => {
                 if self.body_closed {
                     return Err(invalid_package("w:body must appear exactly once"));
@@ -933,15 +993,21 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn new_paragraph(&mut self, start: usize, qualified_name: String) -> usize {
+    fn new_paragraph(&mut self, start: usize, qualified_name: String, in_table: bool) -> usize {
         let index = self.captures.len();
         self.captures
-            .push(Some(ParagraphCapture::new(start, qualified_name)));
+            .push(Some(ParagraphCapture::new(start, qualified_name, in_table)));
         index
     }
 
-    fn add_empty_paragraph(&mut self, start: usize, end: usize, qualified_name: String) {
-        let index = self.new_paragraph(start, qualified_name.clone());
+    fn add_empty_paragraph(
+        &mut self,
+        start: usize,
+        end: usize,
+        qualified_name: String,
+        in_table: bool,
+    ) {
+        let index = self.new_paragraph(start, qualified_name.clone(), in_table);
         self.captures[index].take().expect("just inserted");
         let id = ParagraphId::from_import(self.import, self.templates.len());
         self.document
@@ -956,6 +1022,105 @@ impl<'a> Parser<'a> {
             original_bounds: Vec::new(),
             slots: Vec::new(),
         });
+    }
+
+    /// Starts one `w:tbl` frame, remembering the current model size so the
+    /// table can be preserved verbatim if its markup cannot be traversed.
+    fn new_table(&mut self) -> usize {
+        let frame = self.tables.len();
+        self.tables.push(TableFrame {
+            paragraph_mark: self.document.paragraphs().len(),
+            template_mark: self.templates.len(),
+            poisoned: false,
+        });
+        frame
+    }
+
+    /// Dispatches a child of a table structure container.
+    ///
+    /// `w:p` becomes an ordinary model paragraph, nested tables and rows/cells
+    /// stay transparent, and the non-text table property groups stay opaque.
+    /// Anything else keeps the whole enclosing table verbatim.
+    fn start_table_child(
+        &mut self,
+        local: &str,
+        qualified_name: &str,
+        namespace: Option<&str>,
+        frame: usize,
+        start: usize,
+    ) -> Result<Node, DocxError> {
+        if self.tables[frame].poisoned {
+            return Ok(Node::Opaque(None));
+        }
+        if !is_word_namespace(namespace) {
+            self.preserve_whole_table(
+                frame,
+                &format!("contains non-Word markup (<{qualified_name}>)"),
+            );
+            return Ok(Node::Opaque(None));
+        }
+        match local {
+            "p" => Ok(Node::Paragraph(self.new_paragraph(
+                start,
+                qualified_name.to_owned(),
+                true,
+            ))),
+            "tbl" => Ok(Node::Table(self.new_table())),
+            "tr" | "tc" => Ok(Node::TableGroup(frame)),
+            other if table_markup(other) => Ok(Node::Opaque(None)),
+            other => {
+                self.preserve_whole_table(frame, &unsupported_table_message(other));
+                Ok(Node::Opaque(None))
+            }
+        }
+    }
+
+    fn empty_table_child(
+        &mut self,
+        local: &str,
+        qualified_name: &str,
+        namespace: Option<&str>,
+        frame: usize,
+        start: usize,
+        end: usize,
+    ) {
+        if self.tables[frame].poisoned {
+            return;
+        }
+        if !is_word_namespace(namespace) {
+            self.preserve_whole_table(
+                frame,
+                &format!("contains non-Word markup (<{qualified_name}>)"),
+            );
+            return;
+        }
+        match local {
+            "p" => self.add_empty_paragraph(start, end, qualified_name.to_owned(), true),
+            "tbl" | "tr" | "tc" => {}
+            other if table_markup(other) => {}
+            other => self.preserve_whole_table(frame, &unsupported_table_message(other)),
+        }
+    }
+
+    /// Keeps one whole table out of the model.
+    ///
+    /// The cell paragraphs that were already collected are removed again, so
+    /// the table stays entirely inside the byte gap between two templates and
+    /// the save copies it verbatim.
+    fn preserve_whole_table(&mut self, frame: usize, detail: &str) {
+        let state = &mut self.tables[frame];
+        if state.poisoned {
+            return;
+        }
+        state.poisoned = true;
+        let paragraph_mark = state.paragraph_mark;
+        let template_mark = state.template_mark;
+        self.document.paragraphs_mut().truncate(paragraph_mark);
+        self.templates.truncate(template_mark);
+        let ordinal = frame + 1;
+        self.warnings.push(FidelityWarning::new(format!(
+            "table {ordinal} {detail}; the whole table is preserved unchanged and is not editable"
+        )));
     }
 
     fn start_paragraph_child(
@@ -1195,9 +1360,14 @@ impl<'a> Parser<'a> {
             return;
         }
         state.editable = false;
+        let subject = if state.in_table {
+            "table cell paragraph"
+        } else {
+            "body paragraph"
+        };
         let ordinal = capture + 1;
         self.warnings.push(FidelityWarning::new(format!(
-            "body paragraph {ordinal} {message}; it is preserved unchanged and is not editable"
+            "{subject} {ordinal} {message}; it is preserved unchanged and is not editable"
         )));
     }
 
@@ -1318,6 +1488,45 @@ fn is_tracked_revision(local: &str) -> bool {
             | "tcPrChange"
             | "numberingChange"
     )
+}
+
+/// Returns `true` for the table-level elements that carry markup only.
+///
+/// They are preserved byte-for-byte. `w:tblPr`, `w:tblGrid` (including
+/// `w:gridCol`), `w:tblPrEx`, `w:trPr` and `w:tcPr` hold widths, merges,
+/// borders, shading, shadows and table styles; the range markers are
+/// paragraph-independent anchors that may legally sit between cell paragraphs.
+fn table_markup(local: &str) -> bool {
+    matches!(
+        local,
+        "tblPr"
+            | "tblGrid"
+            | "tblPrEx"
+            | "trPr"
+            | "tcPr"
+            | "sectPr"
+            | "bookmarkStart"
+            | "bookmarkEnd"
+            | "commentRangeStart"
+            | "commentRangeEnd"
+            | "permStart"
+            | "permEnd"
+            | "proofErr"
+            | "lastRenderedPageBreak"
+    )
+}
+
+/// Names the table-level structure that keeps a whole table out of the model.
+fn unsupported_table_message(local: &str) -> String {
+    let category = match local {
+        "sdt" => "a content control",
+        "customXml" => "custom XML markup",
+        "sdtContent" => "a content control",
+        "altChunk" => "an embedded alternative-format chunk",
+        "hyperlink" => "a block-level hyperlink",
+        _ => "unsupported markup",
+    };
+    format!("contains {category} (<w:{local}>)")
 }
 
 fn unsupported_message(local: &str) -> String {

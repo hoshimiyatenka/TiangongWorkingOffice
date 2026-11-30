@@ -63,10 +63,12 @@ static REPLACE_LOCK: Mutex<()> = Mutex::new(());
 
 /// An imported DOCX and the original package it came from.
 ///
-/// The editable model contains ordinary body paragraphs. The original package
-/// bytes and the mapping from each editable paragraph back to the main document
-/// XML are retained so [`ImportedDocx::write_fidelity_copy`] can rewrite only
-/// changed text and copy everything else verbatim.
+/// The editable model contains ordinary body paragraphs and, since workflow G
+/// tranche 3, the paragraphs inside table cells (one model paragraph per cell
+/// paragraph, in document order). The original package bytes and the mapping
+/// from each editable paragraph back to the main document XML are retained so
+/// [`ImportedDocx::write_fidelity_copy`] can rewrite only changed text and copy
+/// everything else, including all table markup, verbatim.
 ///
 /// The package is a snapshot held in memory, so a fidelity copy can be written
 /// over the path the document was imported from without reading the file again.
@@ -127,8 +129,9 @@ impl ImportedDocx {
     /// bookmarks, simple lists, tables, header or footer text, footnotes or
     /// endnotes, comments, tracked revisions, fields, drawings and equations —
     /// is reported once with its state and edit rule. Hyperlink text,
-    /// bookmark-adjacent text and simple list text are `Editable`; the
-    /// remaining optional structures are preserved read-only or unsupported.
+    /// bookmark-adjacent text, simple list text and table cell paragraph text
+    /// are `Editable`; the remaining optional structures are preserved
+    /// read-only or unsupported.
     /// The list is ordered by [`CapabilityId`], so the same package always
     /// produces the same sequence.
     ///
