@@ -571,6 +571,34 @@ fn many_edits_with_zero_undo_budget_still_write_the_final_text() {
 }
 
 #[test]
+fn undo_after_merge_restores_slot_bounds_for_later_edits() {
+    let body = r#"<w:p><w:r><w:t>甲</w:t></w:r></w:p><w:p><w:r><w:t>A</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>A</w:t></w:r></w:p>"#;
+    let mut imported = import_docx(Cursor::new(build_package(body))).unwrap();
+    let mut editor = Editor::new(imported.document().clone());
+    editor.merge_paragraph(0).unwrap();
+    editor.undo().unwrap();
+    editor
+        .delete(TextRange::new(
+            TextPosition::new(1, 0),
+            TextPosition::new(1, 1),
+        ))
+        .unwrap();
+    imported.replace_document(editor.into_document());
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let package = output.into_inner();
+    let main =
+        String::from_utf8(entry(&read_entries(&package), "word/document.xml").to_vec()).unwrap();
+    assert!(
+        main.contains("<w:rPr><w:b/></w:rPr><w:t>A</w:t>"),
+        "the restored paragraph lost its bold slot after undo + edit: {main}"
+    );
+    let reopened = import_docx(Cursor::new(package)).unwrap();
+    assert_eq!(paragraph_texts(reopened.document()), ["甲", "A"]);
+}
+
+#[test]
 fn undo_restores_paragraph_identity_after_a_merge() {
     let body = r#"<w:p><w:r><w:t>甲</w:t></w:r></w:p><w:p><w:r><w:t>乙</w:t></w:r></w:p>"#;
     let mut imported = import_docx(Cursor::new(build_package(body))).unwrap();

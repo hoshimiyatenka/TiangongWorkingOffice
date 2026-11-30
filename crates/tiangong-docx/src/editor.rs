@@ -383,13 +383,12 @@ impl Editor {
                 after,
             }
         } else {
-            let before = self
-                .document
-                .paragraphs()
-                .iter()
-                .map(|paragraph| paragraph.slot_bounds().map(<[usize]>::to_vec))
-                .collect::<Vec<_>>();
-            SlotChange::Structural { before }
+            // Structural edits leave slot bounds untouched. A surviving paragraph
+            // then holds temporarily stale bounds, which fidelity save rejects via
+            // the paragraph count/identity check; undo restores its text and the
+            // bounds become valid again. Capturing every paragraph's bounds here
+            // would copy the whole document per structural edit.
+            SlotChange::Structural
         };
 
         let mut commands = Vec::new();
@@ -417,12 +416,6 @@ impl Editor {
             &mut commands,
         );
         let caret = self.insert_lines(range.start.paragraph, start_run, &normalized, &mut commands);
-
-        if matches!(&slot_change, SlotChange::Structural { .. }) {
-            for paragraph in self.document.paragraphs_mut() {
-                paragraph.set_slot_bounds(None);
-            }
-        }
 
         let selection = TextRange::caret(caret);
         let transaction = HistoryTransaction::new(range, selection, commands, slot_change);
@@ -697,6 +690,9 @@ impl Editor {
     fn join_next(&mut self, paragraph: usize, commands: &mut Vec<PatchCommand>) {
         let split_at_run = self.document.paragraphs()[paragraph].runs().len();
         let right_id = self.document.paragraphs()[paragraph + 1].id();
+        let right_bounds = self.document.paragraphs()[paragraph + 1]
+            .slot_bounds()
+            .map(<[usize]>::to_vec);
         let tail = std::mem::take(self.document.paragraphs_mut()[paragraph + 1].runs_mut());
         self.document.paragraphs_mut()[paragraph]
             .runs_mut()
@@ -706,6 +702,7 @@ impl Editor {
             paragraph,
             split_at_run,
             right_id,
+            right_bounds,
         });
     }
 
@@ -749,37 +746,23 @@ impl Editor {
     }
 
     fn apply_slot_change_forward(&mut self, change: &SlotChange) {
-        match change {
-            SlotChange::Replace {
-                paragraph, after, ..
-            } => {
-                if let Some(paragraph) = self.document.paragraphs_mut().get_mut(*paragraph) {
-                    paragraph.set_slot_bounds(after.clone());
-                }
-            }
-            SlotChange::Structural { .. } => {
-                for paragraph in self.document.paragraphs_mut() {
-                    paragraph.set_slot_bounds(None);
-                }
+        if let SlotChange::Replace {
+            paragraph, after, ..
+        } = change
+        {
+            if let Some(paragraph) = self.document.paragraphs_mut().get_mut(*paragraph) {
+                paragraph.set_slot_bounds(after.clone());
             }
         }
     }
 
     fn apply_slot_change_reverse(&mut self, change: &SlotChange) {
-        match change {
-            SlotChange::Replace {
-                paragraph, before, ..
-            } => {
-                if let Some(paragraph) = self.document.paragraphs_mut().get_mut(*paragraph) {
-                    paragraph.set_slot_bounds(before.clone());
-                }
-            }
-            SlotChange::Structural { before } => {
-                for (index, paragraph) in self.document.paragraphs_mut().iter_mut().enumerate() {
-                    if let Some(bounds) = before.get(index) {
-                        paragraph.set_slot_bounds(bounds.clone());
-                    }
-                }
+        if let SlotChange::Replace {
+            paragraph, before, ..
+        } = change
+        {
+            if let Some(paragraph) = self.document.paragraphs_mut().get_mut(*paragraph) {
+                paragraph.set_slot_bounds(before.clone());
             }
         }
     }
@@ -825,6 +808,7 @@ impl Editor {
                 paragraph,
                 split_at_run: _,
                 right_id: _,
+                right_bounds: _,
             } => {
                 self.join_next(*paragraph, &mut Vec::new());
             }
@@ -870,8 +854,14 @@ impl Editor {
                 paragraph,
                 split_at_run,
                 right_id,
+                right_bounds,
             } => {
-                self.split_paragraph_untracked(*paragraph, *split_at_run, *right_id);
+                self.split_paragraph_untracked(
+                    *paragraph,
+                    *split_at_run,
+                    *right_id,
+                    right_bounds.clone(),
+                );
             }
         }
     }
@@ -881,15 +871,17 @@ impl Editor {
         paragraph: usize,
         run: usize,
         right_id: Option<ParagraphId>,
+        right_bounds: Option<Vec<usize>>,
     ) {
         let tail = self.document.paragraphs_mut()[paragraph]
             .runs_mut()
             .drain(run..)
             .collect::<Vec<_>>();
-        self.document.paragraphs_mut().insert(
-            paragraph + 1,
-            Paragraph::from_runs_with_optional_id(tail, right_id),
-        );
+        let mut restored = Paragraph::from_runs_with_optional_id(tail, right_id);
+        restored.set_slot_bounds(right_bounds);
+        self.document
+            .paragraphs_mut()
+            .insert(paragraph + 1, restored);
     }
 
     fn join_next_untracked(&mut self, paragraph: usize) {
@@ -932,9 +924,11 @@ impl HistoryTransaction {
 
 /// Per-paragraph slot-boundary state changes made by one edit.
 ///
-/// Undo restores the `before` snapshot and redo restores the `after` snapshot;
-/// each snapshot is proportional to the number of original text nodes, not to
-/// the paragraph length, so history stays small regardless of edit count.
+/// Only single-paragraph replacements change the boundaries; undo restores the
+/// `before` snapshot and redo restores the `after` snapshot. Each snapshot is
+/// proportional to the number of original text nodes, not to the paragraph
+/// length, so history stays small regardless of edit count. Structural edits
+/// need no snapshot because they never rewrite these boundaries.
 #[derive(Debug, Clone)]
 enum SlotChange {
     Replace {
@@ -942,9 +936,7 @@ enum SlotChange {
         before: Option<Vec<usize>>,
         after: Option<Vec<usize>>,
     },
-    Structural {
-        before: Vec<Option<Vec<usize>>>,
-    },
+    Structural,
 }
 
 #[derive(Debug, Clone)]
@@ -971,6 +963,7 @@ enum PatchCommand {
         paragraph: usize,
         split_at_run: usize,
         right_id: Option<ParagraphId>,
+        right_bounds: Option<Vec<usize>>,
     },
 }
 
