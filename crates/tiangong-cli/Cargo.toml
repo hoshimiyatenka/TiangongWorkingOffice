@@ -1,0 +1,34 @@
+[package]
+name = "tiangong-cli"
+description = "Command-line and headless verification front end for Tiangong Office"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+name = "tiangong_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tiangong"
+path = "src/main.rs"
+
+[dependencies]
+# Workspace crates plus the ZIP reader the whole workspace already uses.
+# `zip` is not a new third-party crate: tiangong-docx, tiangong-xlsx and
+# tiangong-pptx already depend on the same version with the same features.
+tiangong-docx = { path = "../tiangong-docx" }
+tiangong-pptx = { path = "../tiangong-pptx" }
+tiangong-session = { path = "../tiangong-session" }
+tiangong-xlsx = { path = "../tiangong-xlsx" }
+zip = { version = "2.2.2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+# MIT OR Apache-2.0; temporary directories for the file-level command tests.
+tempfile = "3.20.0"
+
+[lints.rust]
+unsafe_code = "forbid"

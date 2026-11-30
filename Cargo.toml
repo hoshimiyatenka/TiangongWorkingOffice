@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/tiangong-cli",
     "crates/tiangong-docx",
     "crates/tiangong-pptx",
     "crates/tiangong-session",
