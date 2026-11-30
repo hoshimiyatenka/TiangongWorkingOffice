@@ -8,19 +8,40 @@ use std::fs;
 use std::io::{Cursor, Read, Write};
 
 use sha2::{Digest, Sha256};
-use tiangong_docx::{DocxError, Editor, TextPosition, TextRange, import_docx, import_docx_file};
+use tiangong_docx::{
+    Capability, CapabilityId, CapabilityState, DocxError, Editor, ImportedDocx, TextPosition,
+    TextRange, import_docx, import_docx_file,
+};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+// The deterministic Office-shaped sample from workflow D is reused here so the
+// capability scan is also exercised on a package that looks like a Word file.
+// No real Word/WPS file is required; Office acceptance stays external.
+#[path = "support/office_samples.rs"]
+#[allow(dead_code)]
+mod office_samples;
 
 const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const R_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const WP_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
 const A_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const PIC_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+const M_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
 const MAIN_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
 const OFFICE_DOCUMENT_RELATIONSHIP: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
+const HEADER_CONTENT_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml";
+const FOOTER_CONTENT_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml";
+const FOOTNOTES_CONTENT_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml";
+const ENDNOTES_CONTENT_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml";
+const COMMENTS_CONTENT_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml";
 
 const PNG: [u8; 70] = [
     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
@@ -30,7 +51,7 @@ const PNG: [u8; 70] = [
 
 fn document_xml(body: &str) -> String {
     format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="{W_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:pic="{PIC_NS}"><w:body>{body}<w:sectPr/></w:body></w:document>"#
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="{W_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:pic="{PIC_NS}" xmlns:m="{M_NS}"><w:body>{body}<w:sectPr/></w:body></w:document>"#
     )
 }
 
@@ -49,9 +70,24 @@ fn build_package(body: &str) -> Vec<u8> {
 }
 
 fn build_package_with_main(main_document: &str) -> Vec<u8> {
+    build_package_with_parts(main_document, &[])
+}
+
+/// Builds a package whose content types additionally declare `parts`.
+///
+/// Each tuple is `(part name, content type, contents)`. This is how the
+/// package-level capabilities (headers, footers, notes and comments) are
+/// exercised without needing a real Office file.
+fn build_package_with_parts(main_document: &str, parts: &[(&str, &str, &[u8])]) -> Vec<u8> {
     let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut part_overrides = String::new();
+    for (name, content_type, _) in parts {
+        part_overrides.push_str(&format!(
+            r#"<Override PartName="/{name}" ContentType="{content_type}"/>"#
+        ));
+    }
     let content_types = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="{MAIN_CONTENT_TYPE}"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>"#
+        r#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="{MAIN_CONTENT_TYPE}"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>{part_overrides}</Types>"#
     );
     let root_relationships = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{OFFICE_DOCUMENT_RELATIONSHIP}" Target="word/document.xml"/></Relationships>"#
@@ -75,6 +111,9 @@ fn build_package_with_main(main_document: &str) -> Vec<u8> {
     );
     zip_part(&mut archive, "word/styles.xml", styles.as_bytes());
     zip_part(&mut archive, "word/media/image1.png", &PNG);
+    for (name, _, contents) in parts {
+        zip_part(&mut archive, name, contents);
+    }
     archive.finish().unwrap().into_inner()
 }
 
@@ -620,4 +659,673 @@ fn undo_restores_paragraph_identity_after_a_merge() {
     imported.write_fidelity_copy(&mut output).unwrap();
     let reopened = import_docx(Cursor::new(output.into_inner())).unwrap();
     assert_eq!(paragraph_texts(reopened.document()), ["甲", "乙"]);
+}
+
+// --- Workflow G, tranche 1: editable-scope capabilities and style fidelity ---
+
+fn capability_of(imported: &ImportedDocx, id: CapabilityId) -> &Capability {
+    imported
+        .capability(id)
+        .unwrap_or_else(|| panic!("capability {id} is missing"))
+}
+
+fn capability_ids(imported: &ImportedDocx) -> Vec<CapabilityId> {
+    imported.capabilities().iter().map(Capability::id).collect()
+}
+
+fn entry_names(entries: &[(String, Vec<u8>)]) -> Vec<&str> {
+    entries.iter().map(|(name, _)| name.as_str()).collect()
+}
+
+/// Asserts that the output equals the source main document after applying
+/// exactly the given text-node replacements, and that every other part is
+/// byte-identical.
+fn assert_only_expected_text_changed(
+    source_package: &[u8],
+    output_package: &[u8],
+    replacements: &[(&str, &str)],
+) {
+    let source_entries = read_entries(source_package);
+    let output_entries = read_entries(output_package);
+    let source_main = String::from_utf8(entry(&source_entries, "word/document.xml").to_vec())
+        .expect("main document is UTF-8");
+    let output_main = String::from_utf8(entry(&output_entries, "word/document.xml").to_vec())
+        .expect("main document is UTF-8");
+    let mut expected_main = source_main.clone();
+    for (old, new) in replacements {
+        assert!(
+            expected_main.contains(old),
+            "fixture text {old:?} is missing"
+        );
+        expected_main = expected_main.replacen(old, new, 1);
+    }
+    assert_eq!(
+        output_main, expected_main,
+        "the main document changed outside the expected text nodes"
+    );
+    assert_eq!(
+        entry_names(&output_entries),
+        entry_names(&source_entries),
+        "the fidelity copy added or removed package parts"
+    );
+    for (name, contents) in &source_entries {
+        if name == "word/document.xml" {
+            continue;
+        }
+        assert_eq!(
+            sha256_hex(entry(&output_entries, name)),
+            sha256_hex(contents),
+            "part {name} changed during fidelity save"
+        );
+    }
+}
+
+fn footnote_part() -> &'static str {
+    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:footnote w:id="1"><w:p><w:r><w:t>footnote body</w:t></w:r></w:p></w:footnote></w:footnotes>"#
+}
+
+fn endnote_part() -> &'static str {
+    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:endnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:endnote w:id="1"><w:p><w:r><w:t>endnote body</w:t></w:r></w:p></w:endnote></w:endnotes>"#
+}
+
+fn header_part() -> &'static str {
+    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>header text</w:t></w:r></w:p></w:hdr>"#
+}
+
+fn footer_part() -> &'static str {
+    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>footer text</w:t></w:r></w:p></w:ftr>"#
+}
+
+fn comments_part() -> &'static str {
+    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:comment w:id="3" w:author="Alice"><w:p><w:r><w:t>comment text</w:t></w:r></w:p></w:comment></w:comments>"#
+}
+
+/// A body that carries every optional structure the capability scan reports.
+fn capability_body() -> &'static str {
+    concat!(
+        r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:spacing w:after="240"/><w:jc w:val="center"/><w:rPr><w:b/><w:sz w:val="28"/></w:rPr></w:pPr><w:r><w:rPr><w:rStyle w:val="Strong"/><w:b/><w:i/><w:color w:val="1F4E79"/><w:sz w:val="24"/><w:rFonts w:ascii="Arial" w:eastAsia="宋体"/></w:rPr><w:t>styled heading</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:bookmarkStart w:id="1" w:name="anchor"/><w:r><w:t>list </w:t></w:r><w:hyperlink w:anchor="anchor"><w:r><w:t>link</w:t></w:r></w:hyperlink><w:r><w:t> text</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>"#,
+        r#"<w:tbl><w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+        r#"<w:p><w:r><w:t>Page </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        r#"<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="914400"/><wp:docPr id="1" name="Picture 1"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="image1.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#,
+        r#"<w:p><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></w:p>"#,
+        r#"<w:p><w:ins w:id="2" w:author="Alice" w:date="2026-01-01T00:00:00Z"><w:r><w:t>reviewer insertion</w:t></w:r></w:ins></w:p>"#,
+        r#"<w:p><w:commentRangeStart w:id="3"/><w:r><w:t>commented text</w:t></w:r><w:commentRangeEnd w:id="3"/><w:r><w:commentReference w:id="3"/></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t>note text</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t>tail</w:t></w:r></w:p>"#,
+    )
+}
+
+#[test]
+fn capabilities_report_the_implemented_scope_for_a_plain_document() {
+    let body = r#"<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>plain</w:t></w:r></w:p>"#;
+    let imported = import_docx(Cursor::new(build_package(body))).unwrap();
+
+    assert_eq!(
+        capability_ids(&imported),
+        [
+            CapabilityId::PlainBodyParagraphs,
+            CapabilityId::CharacterStyles,
+            CapabilityId::ParagraphStyles,
+        ],
+        "a plain document only reports the implemented scope"
+    );
+    for capability in imported.capabilities() {
+        assert_eq!(capability.state(), CapabilityState::Editable);
+        assert!(capability.state().is_editable());
+        assert!(!capability.message().is_empty(), "{capability:?}");
+    }
+    for absent in [
+        CapabilityId::Hyperlinks,
+        CapabilityId::Bookmarks,
+        CapabilityId::SimpleLists,
+        CapabilityId::Tables,
+        CapabilityId::HeaderFooterText,
+        CapabilityId::FootnotesEndnotes,
+        CapabilityId::Comments,
+        CapabilityId::TrackedRevisions,
+        CapabilityId::Fields,
+        CapabilityId::Drawings,
+        CapabilityId::Equations,
+    ] {
+        assert!(imported.capability(absent).is_none(), "{absent} reported");
+    }
+    assert!(imported.warnings().is_empty());
+}
+
+/// A package that contains every optional structure plus header, footer,
+/// footnote, endnote and comment parts.
+fn capability_package() -> Vec<u8> {
+    build_package_with_parts(
+        &document_xml(capability_body()),
+        &[
+            (
+                "word/header1.xml",
+                HEADER_CONTENT_TYPE,
+                header_part().as_bytes(),
+            ),
+            (
+                "word/footer1.xml",
+                FOOTER_CONTENT_TYPE,
+                footer_part().as_bytes(),
+            ),
+            (
+                "word/footnotes.xml",
+                FOOTNOTES_CONTENT_TYPE,
+                footnote_part().as_bytes(),
+            ),
+            (
+                "word/endnotes.xml",
+                ENDNOTES_CONTENT_TYPE,
+                endnote_part().as_bytes(),
+            ),
+            (
+                "word/comments.xml",
+                COMMENTS_CONTENT_TYPE,
+                comments_part().as_bytes(),
+            ),
+        ],
+    )
+}
+
+#[test]
+fn capability_detection_covers_every_optional_structure_in_the_package() {
+    let imported = import_docx(Cursor::new(capability_package())).unwrap();
+
+    assert_eq!(
+        capability_ids(&imported),
+        [
+            CapabilityId::PlainBodyParagraphs,
+            CapabilityId::CharacterStyles,
+            CapabilityId::ParagraphStyles,
+            CapabilityId::Hyperlinks,
+            CapabilityId::Bookmarks,
+            CapabilityId::SimpleLists,
+            CapabilityId::Tables,
+            CapabilityId::HeaderFooterText,
+            CapabilityId::FootnotesEndnotes,
+            CapabilityId::Comments,
+            CapabilityId::TrackedRevisions,
+            CapabilityId::Fields,
+            CapabilityId::Drawings,
+            CapabilityId::Equations,
+        ],
+        "the capability list is ordered by identifier and complete"
+    );
+
+    for (id, state) in [
+        (CapabilityId::PlainBodyParagraphs, CapabilityState::Editable),
+        (CapabilityId::CharacterStyles, CapabilityState::Editable),
+        (CapabilityId::ParagraphStyles, CapabilityState::Editable),
+        (CapabilityId::Hyperlinks, CapabilityState::PreservedReadOnly),
+        (CapabilityId::Bookmarks, CapabilityState::PreservedReadOnly),
+        (
+            CapabilityId::SimpleLists,
+            CapabilityState::PreservedReadOnly,
+        ),
+        (CapabilityId::Tables, CapabilityState::PreservedReadOnly),
+        (
+            CapabilityId::HeaderFooterText,
+            CapabilityState::PreservedReadOnly,
+        ),
+        (CapabilityId::Comments, CapabilityState::PreservedReadOnly),
+        (
+            CapabilityId::FootnotesEndnotes,
+            CapabilityState::Unsupported,
+        ),
+        (CapabilityId::TrackedRevisions, CapabilityState::Unsupported),
+        (CapabilityId::Fields, CapabilityState::Unsupported),
+        (CapabilityId::Drawings, CapabilityState::Unsupported),
+        (CapabilityId::Equations, CapabilityState::Unsupported),
+    ] {
+        assert_eq!(capability_of(&imported, id).state(), state, "{id}");
+    }
+    assert!(
+        capability_of(&imported, CapabilityId::Hyperlinks)
+            .message()
+            .contains("surrounding runs")
+    );
+    assert!(
+        capability_of(&imported, CapabilityId::Tables)
+            .message()
+            .contains("not editable")
+    );
+
+    // Capabilities are an additional view: the paragraph warnings still list
+    // every region that is preserved because it cannot be edited yet.
+    let warnings = imported
+        .warnings()
+        .iter()
+        .map(tiangong_docx::FidelityWarning::message)
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "a field",
+        "tracked revision",
+        "drawing or embedded object",
+        "non-Word markup (<oMath>)",
+        "a note reference",
+    ] {
+        assert!(
+            warnings.contains(expected),
+            "{expected} missing: {warnings}"
+        );
+    }
+
+    // Only plain-text paragraphs (with bookmark, hyperlink and comment anchors)
+    // reach the editable model.
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["styled heading", "list  text", "commented text", "tail",]
+    );
+}
+
+#[test]
+fn editing_text_keeps_every_read_only_structure_verbatim() {
+    let source_package = capability_package();
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+
+    let mut editor = Editor::new(imported.document().clone());
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(0, 0), TextPosition::new(0, 14)),
+            "STYLED HEADING",
+        )
+        .unwrap();
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(2, 0), TextPosition::new(2, 14)),
+            "COMMENTED TEXT",
+        )
+        .unwrap();
+    imported.replace_document(editor.into_document());
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_only_expected_text_changed(
+        &source_package,
+        &output_package,
+        &[
+            ("<w:t>styled heading</w:t>", "<w:t>STYLED HEADING</w:t>"),
+            ("<w:t>commented text</w:t>", "<w:t>COMMENTED TEXT</w:t>"),
+        ],
+    );
+
+    // Editing the editable paragraphs must not move a byte of the structures
+    // the capability switches keep read-only.
+    let output_main =
+        String::from_utf8(entry(&read_entries(&output_package), "word/document.xml").to_vec())
+            .unwrap();
+    for preserved in [
+        r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr>"#,
+        r#"<w:bookmarkStart w:id="1" w:name="anchor"/>"#,
+        r#"<w:bookmarkEnd w:id="1"/>"#,
+        r#"<w:hyperlink w:anchor="anchor"><w:r><w:t>link</w:t></w:r></w:hyperlink>"#,
+        r#"<w:commentRangeStart w:id="3"/>"#,
+        r#"<w:commentRangeEnd w:id="3"/>"#,
+        r#"<w:commentReference w:id="3"/>"#,
+        r#"<w:tbl><w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+        r#"<w:instrText xml:space="preserve"> PAGE </w:instrText>"#,
+        "<w:drawing>",
+        r#"<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>"#,
+        r#"<w:ins w:id="2" w:author="Alice" w:date="2026-01-01T00:00:00Z">"#,
+        r#"<w:footnoteReference w:id="1"/>"#,
+    ] {
+        assert!(
+            output_main.contains(preserved),
+            "read-only structure lost: {preserved}\n{output_main}"
+        );
+    }
+
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["STYLED HEADING", "list  text", "COMMENTED TEXT", "tail"]
+    );
+    // The capability list of the produced package is unchanged.
+    assert_eq!(capability_ids(&reopened), capability_ids(&imported));
+}
+
+#[test]
+fn editing_text_next_to_a_hyperlink_keeps_the_hyperlink_byte_identical() {
+    let body = concat!(
+        r#"<w:p><w:r><w:t>alpha</w:t></w:r>"#,
+        r#"<w:hyperlink w:anchor="mark"><w:r><w:rPr><w:b/></w:rPr><w:t>link</w:t></w:r></w:hyperlink>"#,
+        r#"<w:r><w:t>omega</w:t></w:r></w:p>"#,
+    );
+    let source_package = build_package(body);
+
+    // An unchanged save writes every part, including the main document, as-is.
+    let unchanged = import_docx(Cursor::new(source_package.clone())).unwrap();
+    let mut unchanged_output = Cursor::new(Vec::new());
+    unchanged
+        .write_fidelity_copy(&mut unchanged_output)
+        .unwrap();
+    let unchanged_entries = read_entries(&unchanged_output.into_inner());
+    for (name, contents) in &read_entries(&source_package) {
+        assert_eq!(
+            sha256_hex(entry(&unchanged_entries, name)),
+            sha256_hex(contents),
+            "part {name} changed during an unchanged save"
+        );
+    }
+
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["alphaomega"],
+        "hyperlink text is not exposed for editing"
+    );
+    assert_eq!(
+        capability_of(&imported, CapabilityId::Hyperlinks).state(),
+        CapabilityState::PreservedReadOnly
+    );
+
+    let mut editor = Editor::new(imported.document().clone());
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(0, 0), TextPosition::new(0, 5)),
+            "ALPHA",
+        )
+        .unwrap();
+    editor.insert(TextPosition::new(0, 10), "TAIL").unwrap();
+    imported.replace_document(editor.into_document());
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+
+    assert_only_expected_text_changed(
+        &source_package,
+        &output_package,
+        &[
+            ("<w:t>alpha</w:t>", "<w:t>ALPHA</w:t>"),
+            ("<w:t>omega</w:t>", "<w:t>omegaTAIL</w:t>"),
+        ],
+    );
+    let output_main =
+        String::from_utf8(entry(&read_entries(&output_package), "word/document.xml").to_vec())
+            .unwrap();
+    assert!(
+        output_main.contains(
+            r#"<w:hyperlink w:anchor="mark"><w:r><w:rPr><w:b/></w:rPr><w:t>link</w:t></w:r></w:hyperlink>"#
+        ),
+        "the hyperlink markup changed: {output_main}"
+    );
+
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(paragraph_texts(reopened.document()), ["ALPHAomegaTAIL"]);
+    assert_eq!(
+        capability_of(&reopened, CapabilityId::Hyperlinks).state(),
+        CapabilityState::PreservedReadOnly
+    );
+}
+
+#[test]
+fn editing_text_next_to_bookmarks_keeps_the_bookmark_markup_byte_identical() {
+    let body = concat!(
+        r#"<w:p><w:bookmarkStart w:id="7" w:name="mark"/>"#,
+        r#"<w:r><w:t>alpha</w:t></w:r>"#,
+        r#"<w:r><w:bookmarkStart w:id="8" w:name="inner"/><w:t>beta</w:t></w:r>"#,
+        r#"<w:bookmarkEnd w:id="8"/>"#,
+        r#"<w:r><w:t>omega</w:t></w:r>"#,
+        r#"<w:bookmarkEnd w:id="7"/></w:p>"#,
+    );
+    let source_package = build_package(body);
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(paragraph_texts(imported.document()), ["alphabetaomega"]);
+    assert_eq!(
+        capability_of(&imported, CapabilityId::Bookmarks).state(),
+        CapabilityState::PreservedReadOnly
+    );
+
+    let mut editor = Editor::new(imported.document().clone());
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(0, 5), TextPosition::new(0, 9)),
+            "BETA",
+        )
+        .unwrap();
+    imported.replace_document(editor.into_document());
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_only_expected_text_changed(
+        &source_package,
+        &output_package,
+        &[("<w:t>beta</w:t>", "<w:t>BETA</w:t>")],
+    );
+
+    let output_main =
+        String::from_utf8(entry(&read_entries(&output_package), "word/document.xml").to_vec())
+            .unwrap();
+    for marker in [
+        r#"<w:bookmarkStart w:id="7" w:name="mark"/>"#,
+        r#"<w:bookmarkStart w:id="8" w:name="inner"/>"#,
+        r#"<w:bookmarkEnd w:id="8"/>"#,
+        r#"<w:bookmarkEnd w:id="7"/>"#,
+    ] {
+        assert_eq!(
+            output_main.matches(marker).count(),
+            1,
+            "bookmark markup {marker} changed: {output_main}"
+        );
+    }
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(paragraph_texts(reopened.document()), ["alphaBETAomega"]);
+}
+
+#[test]
+fn tracked_revision_paragraphs_stay_read_only_and_keep_their_bytes() {
+    let body = concat!(
+        r#"<w:p><w:r><w:t>editable first</w:t></w:r></w:p>"#,
+        r#"<w:p><w:ins w:id="1" w:author="Alice" w:date="2026-01-01T00:00:00Z"><w:r><w:t>reviewer inserted text</w:t></w:r></w:ins></w:p>"#,
+        r#"<w:p><w:r><w:t>editable last</w:t></w:r></w:p>"#,
+    );
+    let source_package = build_package(body);
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["editable first", "editable last"],
+        "a revision paragraph is not part of the editable model"
+    );
+    assert_eq!(
+        capability_of(&imported, CapabilityId::TrackedRevisions).state(),
+        CapabilityState::Unsupported
+    );
+    let warnings = imported
+        .warnings()
+        .iter()
+        .map(tiangong_docx::FidelityWarning::message)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(warnings.contains("tracked revision"), "{warnings}");
+
+    imported.document_mut().paragraphs_mut()[0].push_text(" edited");
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_only_expected_text_changed(
+        &source_package,
+        &output_package,
+        &[(
+            "<w:t>editable first</w:t>",
+            "<w:t>editable first edited</w:t>",
+        )],
+    );
+    let output_main =
+        String::from_utf8(entry(&read_entries(&output_package), "word/document.xml").to_vec())
+            .unwrap();
+    assert!(
+        output_main.contains(
+            r#"<w:ins w:id="1" w:author="Alice" w:date="2026-01-01T00:00:00Z"><w:r><w:t>reviewer inserted text</w:t></w:r></w:ins>"#
+        ),
+        "the revision markup changed: {output_main}"
+    );
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["editable first edited", "editable last"]
+    );
+
+    // Editing a preserved region would need a paragraph that is not in the
+    // model, so the save rejects the structural edit instead of rewriting XML.
+    imported.document_mut().push_empty_paragraph();
+    let error = imported
+        .write_fidelity_copy(&mut Cursor::new(Vec::new()))
+        .unwrap_err();
+    assert!(
+        matches!(error, DocxError::UnsupportedFidelityEdit(_)),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn editing_a_styled_run_preserves_rpr_and_ppr_bytes() {
+    let body = concat!(
+        r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:spacing w:before="240" w:after="120" w:line="360" w:lineRule="auto"/><w:jc w:val="both"/><w:rPr><w:b/><w:color w:val="1F4E79"/><w:sz w:val="28"/><w:rFonts w:ascii="Arial" w:eastAsia="宋体"/></w:rPr></w:pPr>"#,
+        r#"<w:r><w:rPr><w:rStyle w:val="Strong"/><w:b/><w:i/><w:color w:val="C00000"/><w:sz w:val="24"/><w:rFonts w:ascii="Arial" w:eastAsia="宋体" w:hAnsi="Arial"/></w:rPr><w:t>styled text</w:t></w:r>"#,
+        r#"<w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t> underlined</w:t></w:r></w:p>"#,
+    );
+    let source_package = build_package(body);
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+
+    let mut editor = Editor::new(imported.document().clone());
+    editor
+        .replace(
+            TextRange::new(TextPosition::new(0, 0), TextPosition::new(0, 11)),
+            "STYLED TEXT",
+        )
+        .unwrap();
+    imported.replace_document(editor.into_document());
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+    assert_only_expected_text_changed(
+        &source_package,
+        &output_package,
+        &[("<w:t>styled text</w:t>", "<w:t>STYLED TEXT</w:t>")],
+    );
+
+    let output_main =
+        String::from_utf8(entry(&read_entries(&output_package), "word/document.xml").to_vec())
+            .unwrap();
+    for preserved in [
+        r#"<w:pStyle w:val="Heading1"/>"#,
+        r#"<w:spacing w:before="240" w:after="120" w:line="360" w:lineRule="auto"/>"#,
+        r#"<w:jc w:val="both"/>"#,
+        r#"<w:rStyle w:val="Strong"/>"#,
+        r#"<w:color w:val="C00000"/>"#,
+        r#"<w:sz w:val="24"/>"#,
+        r#"<w:rFonts w:ascii="Arial" w:eastAsia="宋体" w:hAnsi="Arial"/>"#,
+        r#"<w:u w:val="single"/>"#,
+    ] {
+        assert!(
+            output_main.contains(preserved),
+            "style markup {preserved} was lost: {output_main}"
+        );
+    }
+    assert_eq!(output_main.matches("<w:rPr>").count(), 3, "{output_main}");
+    assert_eq!(output_main.matches("<w:pPr>").count(), 1, "{output_main}");
+
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["STYLED TEXT underlined"]
+    );
+}
+
+#[test]
+fn appending_a_model_run_next_to_styled_runs_keeps_their_rpr() {
+    let body = concat!(
+        r#"<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>bold</w:t></w:r>"#,
+        r#"<w:r><w:rPr><w:i/><w:color w:val="C00000"/></w:rPr><w:t>italic red</w:t></w:r></w:p>"#,
+    );
+    let source_package = build_package(body);
+    let mut imported = import_docx(Cursor::new(source_package.clone())).unwrap();
+    assert_eq!(imported.document().paragraphs()[0].runs().len(), 2);
+
+    imported.document_mut().paragraphs_mut()[0].push_text("追加");
+    assert_eq!(imported.document().paragraphs()[0].runs().len(), 3);
+
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let output_package = output.into_inner();
+
+    // Fidelity save writes text nodes, not model runs: the appended text joins
+    // the last original text node and keeps its run properties byte-for-byte.
+    assert_only_expected_text_changed(
+        &source_package,
+        &output_package,
+        &[("<w:t>italic red</w:t>", "<w:t>italic red追加</w:t>")],
+    );
+    let output_main =
+        String::from_utf8(entry(&read_entries(&output_package), "word/document.xml").to_vec())
+            .unwrap();
+    assert_eq!(output_main.matches("<w:rPr>").count(), 2, "{output_main}");
+    assert!(
+        output_main.contains("<w:rPr><w:b/></w:rPr><w:t>bold</w:t>"),
+        "{output_main}"
+    );
+    assert!(
+        output_main
+            .contains(r#"<w:rPr><w:i/><w:color w:val="C00000"/></w:rPr><w:t>italic red追加</w:t>"#),
+        "{output_main}"
+    );
+
+    let reopened = import_docx(Cursor::new(output_package)).unwrap();
+    assert_eq!(paragraph_texts(reopened.document()), ["bolditalic red追加"]);
+}
+
+#[test]
+fn capabilities_of_the_deterministic_office_sample_match_its_structures() {
+    // The sample is generated byte-identically on every run (tests/support/
+    // office_samples.rs); no desktop Word or WPS installation is needed. Real
+    // Office acceptance remains an external, manual step.
+    let first = office_samples::rich_docx();
+    assert_eq!(first, office_samples::rich_docx());
+    let imported = import_docx(Cursor::new(first)).unwrap();
+
+    assert_eq!(
+        capability_of(&imported, CapabilityId::Tables).state(),
+        CapabilityState::PreservedReadOnly
+    );
+    for unsupported in [
+        CapabilityId::Drawings,
+        CapabilityId::Fields,
+        CapabilityId::TrackedRevisions,
+    ] {
+        assert_eq!(
+            capability_of(&imported, unsupported).state(),
+            CapabilityState::Unsupported,
+            "{unsupported}"
+        );
+    }
+    for absent in [
+        CapabilityId::Hyperlinks,
+        CapabilityId::Bookmarks,
+        CapabilityId::SimpleLists,
+        CapabilityId::HeaderFooterText,
+        CapabilityId::FootnotesEndnotes,
+        CapabilityId::Comments,
+        CapabilityId::Equations,
+    ] {
+        assert!(imported.capability(absent).is_none(), "{absent} reported");
+    }
+    assert_eq!(
+        capability_ids(&imported),
+        [
+            CapabilityId::PlainBodyParagraphs,
+            CapabilityId::CharacterStyles,
+            CapabilityId::ParagraphStyles,
+            CapabilityId::Tables,
+            CapabilityId::TrackedRevisions,
+            CapabilityId::Fields,
+            CapabilityId::Drawings,
+        ]
+    );
+    assert_eq!(imported.warnings().len(), 3);
 }
