@@ -1,6 +1,6 @@
 # 兼容性矩阵
 
-- 基线：`d384c03`（分支 `integration/phase3-gh`）
+- 基线：`24ae9d1`（分支 `integration/phase3-gh`）
 - 作用：按 crate 汇总公开 API 面、支持的格式、保存/写回能力与 DOCX 可编辑范围，并列出平台、MSRV、依赖许可和不支持项。
 - 依据：各 crate 的 `src/lib.rs` 导出、`Cargo.toml`、`Cargo.lock`、`deny.toml`、[docx-editable-scope.md](docx-editable-scope.md) 与对应工作流报告。未执行或未记录的验证不写成结论。
 
@@ -21,9 +21,10 @@
 
 | 能力 | DOCX | XLSX | PPTX |
 | --- | --- | --- | --- |
-| 打开/解析 | 是（WordprocessingML；解析接受 transitional 与 strict 命名空间） | 是，只读（SpreadsheetML；过渡与 strict 关系类型） | 是，只读（PresentationML；过渡与 strict 关系类型） |
-| 文本编辑 | 是，范围项 1–10（见 §4） | 否 | 否 |
-| 保真写回 | 是（只重写变化的 `<w:t>`，其余部件逐字节复制） | 否 | 否 |
+| 打开/解析 | 是（WordprocessingML；解析接受 transitional 与 strict 命名空间） | 是（SpreadsheetML；过渡与 strict 关系类型） | 是（PresentationML；过渡与 strict 关系类型） |
+| 文本编辑 | 是，范围项 1–10（见 §4） | 是：单元格值/公式、批量填充、样式序号复制 | 是：形状文本替换、形状位置/尺寸/旋转 |
+| 结构编辑 | 否（段落增删/重排被拒绝） | 是：行列增删、工作表增删改名（公式文本不随引用平移） | 是：幻灯片删除/排序/复制、图片字节替换 |
+| 保真写回 | 是（只重写变化的 `<w:t>`，其余部件逐字节复制） | 是（只重写脏工作表/工作簿/关系/内容类型部件） | 是（只重写脏幻灯片/演示文稿部件） |
 | 新建最小包 | 是（纯文本 DOCX，`write_new_docx` / `write_as_new_docx`） | 否 | 否 |
 | 渲染/GUI | 否 | 否 | 否 |
 | 真实 Office 重开验收 | 未自动化验证（本机 COM 返回 `0xFFF40005`，见 [D](../workflows/D-office-acceptance.md)；`6cdd285` 的 Validation 有一次 WPS 手工重开的文字记录） | 未执行 | 未执行 |
@@ -38,24 +39,24 @@
 - **公开函数**：`import_docx`、`import_docx_file`、`write_new_docx`、`write_new_docx_file`。
 - **`ImportedDocx` 方法**：`document`/`document_mut`/`into_document`、`replace_document`、`paragraph_locations`、`source_path`、`warnings`、`capabilities`、`capability`、`write_as_new_docx`、`write_fidelity_copy`、`write_fidelity_copy_file`。
 - **支持格式**：DOCX（`.docx`）。旧二进制 `.doc` 与宏启用 `.docm` 不属于可导入范围（会话层拒绝或导入失败）。
-- **写回能力**：两种策略共用临时文件—结构校验—替换的原子写入；失败保留原目标。保真写回只改变化段落的文本节点；新建导出只写纯文本正文（页眉/页脚/注释/批注段落会作为正文写入新包）。
+- **写回能力**：两种策略共用临时文件—结构校验—替换的原子写入；失败保留原目标。保真写回只改变化段落的文本节点；新建导出只写正文段落（页眉/页脚/脚注/尾注/批注段落不会进入新包）。
 - **文档**：[docx-editable-scope.md](docx-editable-scope.md)、[document-model.md](document-model.md)、[H](../workflows/H-docx-write-strategy.md)。
 
 ### 3.2 `tiangong-xlsx`
 
-- **公开类型**：`CellAddress`、`CellRange`、`MAX_COLUMN_INDEX`、`MAX_ROW_INDEX`；`XlsxError`、`XlsxWarning`；`ImportedXlsx`；模型 `Cell`、`CellAlignment`、`CellFormat`、`CellValue`、`ColumnInfo`、`Formula`、`FormulaKind`、`PaneState`、`PreservedPart`、`PreservedPartKind`、`RowInfo`、`Sheet`、`SheetKind`、`SheetPane`、`SheetRelationship`、`SheetRelationshipKind`、`SheetVisibility`、`Styles`、`TargetMode`、`Workbook`、`Worksheet`；`limits` 模块的部件大小上限。
-- **公开函数**：`import_xlsx`、`import_xlsx_file`。
+- **公开类型**：`CellAddress`、`CellRange`、`MAX_COLUMN_INDEX`、`MAX_ROW_INDEX`；`XlsxError`、`XlsxWarning`；`ImportedXlsx`；编辑 API `EditableWorkbook`、`EditableWorksheet`、`CellInput`、`MAX_SHEET_NAME_CHARACTERS`、`validate_sheet_name`；模型 `Cell`、`CellAlignment`、`CellFormat`、`CellValue`、`ColumnInfo`、`Formula`、`FormulaKind`、`PaneState`、`PreservedPart`、`PreservedPartKind`、`RowInfo`、`Sheet`、`SheetKind`、`SheetPane`、`SheetRelationship`、`SheetRelationshipKind`、`SheetVisibility`、`Styles`、`TargetMode`、`Workbook`、`Worksheet`；`limits` 模块的部件与容器大小上限。
+- **公开函数**：`import_xlsx`、`import_xlsx_file`；编辑类上的 `open`/`open_file`/`from_import`、`sheet_mut`、`insert_sheet`/`rename_sheet`/`remove_sheet`、`write_fidelity_copy`/`write_fidelity_copy_file`，以及工作表上的 `set_cell`/`set_cell_a1`/`set_formula`/`clear_cell`/`clear_formula`/`fill`/`copy_style`/`insert_rows`/`remove_rows`/`insert_columns`/`remove_columns`。
 - **支持格式**：XLSX（`.xlsx`，以及只读导入的宏启用 `.xlsm`，带警告）。`.xlsb`/`.xls` 不支持。
-- **写回能力**：**无**。包字节只作为内存快照保留，供未来编辑 tranche 复用；会话层所有保存入口在触碰目标前返回 `UnsupportedSave`。
-- **文档**：[I-xlsx-readonly.md](../workflows/I-xlsx-readonly.md)。
+- **写回能力**：保真另存只重写脏工作表、工作簿、关系与 `[Content_Types].xml`；未改动部件逐字节复制。字符串单元格写为 `inlineStr`，`sharedStrings.xml` 保持不变；公式文本原样保留，行列平移**不**调整公式引用；样式只复制序号，不改 `styles.xml`。文件保存使用临时文件—结构校验—原子替换。会话层 `UnsupportedSave` 仍是当前策略（接线属后续）。
+- **文档**：[I-xlsx-readonly.md](../workflows/I-xlsx-readonly.md)、[J-xlsx-edit.md](../workflows/J-xlsx-edit.md)。
 
 ### 3.3 `tiangong-pptx`
 
-- **公开类型**：`PptxError`、`PptxWarning`；`ImportedPptx`；模型 `Presentation`、`Slide`、`SlideSize`、`Shape`、`AutoShape`、`Picture`、`GroupShape`、`GraphicFrame`、`GraphicFrameKind`、`UnsupportedShape`、`ShapeCommon`、`ShapeKind`、`Transform`、`Emu`、`Point`、`Size`、`TextBody`、`Paragraph`、`Run`、`RunKind`、`RunProperties`、`TextAlignment`、`Placeholder`、`Background`、`Color`、`Theme`、`ThemeColor`、`ThemeColors`、`LayoutRef`、`MasterRef`、`Notes`、`NotesMasterRef`、`PptxRelationship`、`PptxRelationshipKind`、`PreservedPart`、`PreservedPartKind`、`TargetMode` 等；`limits` 模块。
-- **公开函数**：`import_pptx`、`import_pptx_file`。
+- **公开类型**：`PptxError`、`PptxWarning`；`ImportedPptx`；编辑 API `PptxEditor`、`PptxEditError`、`ShapeGeometryEdit`、`ShapeEditability`；模型 `Presentation`、`Slide`、`SlideSize`、`Shape`、`AutoShape`、`Picture`、`GroupShape`、`GraphicFrame`、`GraphicFrameKind`、`UnsupportedShape`、`ShapeCommon`、`ShapeKind`、`Transform`、`Emu`、`Point`、`Size`、`TextBody`、`Paragraph`、`Run`、`RunKind`、`RunProperties`、`TextAlignment`、`Placeholder`、`Background`、`Color`、`Theme`、`ThemeColor`、`ThemeColors`、`LayoutRef`、`MasterRef`、`Notes`、`NotesMasterRef`、`PptxRelationship`、`PptxRelationshipKind`、`PreservedPart`、`PreservedPartKind`、`TargetMode` 等；`limits` 模块。
+- **公开函数**：`import_pptx`、`import_pptx_file`；`PptxEditor` 上的 `open`/`open_package`/`open_file`、`replace_text_in_shape`/`replace_text_in_slide`/`replace_text_in_presentation`、`edit_shape_geometry` 与位置/尺寸/旋转辅助方法、`delete_slide`/`move_slide`/`duplicate_slide`、`replace_picture_image`、`package`/`save_to`/`save_to_file`/`write_fidelity_copy`/`write_fidelity_copy_file`。
 - **支持格式**：PPTX（`.pptx`）。`.ppt` 旧二进制格式在读取前拒绝。
-- **写回能力**：**无**。`ImportedPptx::package()` 与输入逐字节相同，供未来保真写回；会话层保存返回 `UnsupportedSave`。
-- **文档**：[K-pptx-readonly.md](../workflows/K-pptx-readonly.md)。
+- **写回能力**：保真另存只重写脏幻灯片与演示文稿部件；未改动部件原样复制（压缩方式、时间戳、权限、ZIP 注释保留）。支持形状文本替换、形状几何、幻灯片删除/排序/复制与图片字节替换；图表、SmartArt、OLE、动画/切换、母版/版式/主题与备注保持只读，编辑请求返回 `Unsupported`。会话层 `UnsupportedSave` 仍是当前策略（接线属后续）。
+- **文档**：[K-pptx-readonly.md](../workflows/K-pptx-readonly.md)、[L-pptx-edit.md](../workflows/L-pptx-edit.md)。
 
 ### 3.4 `tiangong-session`
 
@@ -113,7 +114,7 @@
 
 ## 6. 不支持 / 已知限制（跨 crate 汇总）
 
-- **没有 XLSX/PPTX 写入器**：两者只能导入与检查；会话层保存返回 `UnsupportedSave`，CLI 的 `export`/`replace`/`import` 只产出 DOCX。
+- **会话层保存仍只接 DOCX**：`tiangong-xlsx` / `tiangong-pptx` 已有各自的保真另存，但 `tiangong-session` 的 `save`/`save_as` 对这两种格式仍返回 `UnsupportedSave`，CLI 的 `export`/`replace`/`import` 也只产出 DOCX；把两者接入会话层是后续工作。
 - **没有 GUI**：工作区没有窗口、输入法、排版渲染或安装包；CLI 是唯一前端。
 - **DOCX 不编辑修订、字段与目录**（第 11–12 项）；图片、绘图、公式只保留不编辑；超链接目标、书签名称、列表层级、表格结构、页眉页脚/注释/批注的结构与元数据都只读。
 - **没有可复现的真实 Office 验收**：本机 Word/WPS COM 自动化打开失败（`0xFFF40005`），所有自动化测试样本都是合成包；`6cdd285` 的 Validation 只有一条“WPS 实机重开一致”的文字记录，没有随仓库保存的样本、步骤或截图。可脚本化的验收仍待外部机器（D 报告、`scripts/office/*.ps1`）。
@@ -121,4 +122,6 @@
 - **无 MSRV 构建**：声明 1.85，CI 跟随 stable；没有 1.85 专用 job。
 - **依赖公告未门禁**：见 §5，`cargo deny check advisories` 当前会失败，修复需要升级 `quick-xml`/`zip`。
 - **会话层限制**：最近文件不持久化、无崩溃恢复发现、无跨保存撤销；保存目标只校验扩展名而不重新嗅探内容；`revert` 无冲突检测；占用探测是尽力而为（安全 Rust 无法申请 Win32 共享模式）。
-- **CLI 限制**：`hash` 是 FNV-1a 64 非加密摘要（SHA-256 需新依赖，属后续决策）；`replace` 不支持跨段或 CR/LF；`validate` 只比较段落文本；输出无 JSON/静默模式；`hash --part` 仅支持非 ZIP64 的 stored/deflated 条目。
+- **CLI 限制**：`hash` 是 FNV-1a 64 非加密摘要（SHA-256 需新依赖，属后续决策）；`replace` 不支持跨段或 CR/LF；`validate` 只比较段落文本；输出无 JSON/静默模式；`hash --part` 的 ZIP64/加密/压缩方法支持范围取决于工作区共享的 `zip` 读取器。
+- **XLSX 编辑边界**：行列平移不调整公式引用文本；样式定义不可编辑；重命名工作表不重写定义名称/打印区域等引用；会话层未接线。
+- **PPTX 编辑边界**：文本替换要求匹配位于单个 `<a:t>` 内（不合并 run）；复制幻灯片不复制备注/批注；无新建版式幻灯片；图表/动画/母版只读；删除幻灯片不清理孤立媒体。

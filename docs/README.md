@@ -1,11 +1,11 @@
 # 天工 Office 文档索引与工作流状态
 
-- 基线：`d384c03`（分支 `integration/phase3-gh`）
+- 基线：`24ae9d1`（分支 `integration/phase3-gh`）
 - 作用：汇总仓库的 crate 结构、工作流 A–S 的实际状态、现有文档入口和验证证据位置。状态只依据本基线已有的代码、文档与提交记录；没有记录的事项标为“未记录”，不推断为已完成。
 
 ## 1. 仓库定位
 
-天工 Office 是用 Rust 开发的开源桌面办公套件，目标格式为 DOCX、XLSX 和 PPTX，首发平台为 Windows 11 x64（见[仓库说明](../README.md)）。当前基线交付的是**无界面的文档核心**：DOCX 文本导入/编辑/保真写回，XLSX 与 PPTX 只读导入，文件会话层和命令行前端。桌面界面（GPUI）、数据库、云同步与协作尚未开始。
+天工 Office 是用 Rust 开发的开源桌面办公套件，目标格式为 DOCX、XLSX 和 PPTX，首发平台为 Windows 11 x64（见[仓库说明](../README.md)）。当前基线交付的是**无界面的文档核心**：DOCX 文本导入/编辑/保真写回，XLSX 与 PPTX 导入、编辑与保真写回（含明确的结构编辑边界），文件会话层和命令行前端。桌面界面（GPUI）、数据库、云同步与协作尚未开始。
 
 ## 2. Crate 地图
 
@@ -14,8 +14,8 @@
 | Crate | 职责 | 模块文档 |
 | --- | --- | --- |
 | `tiangong-docx` | DOCX 文本导入、字素簇编辑与撤销重做、新建最小包导出、保真另存；可编辑范围能力开关 | [docx-editable-scope.md](architecture/docx-editable-scope.md)、[document-model.md](architecture/document-model.md) |
-| `tiangong-xlsx` | XLSX 只读导入：工作表、单元格、共享字符串、基础样式、合并区域、冻结窗格；不写文件 | [I-xlsx-readonly.md](workflows/I-xlsx-readonly.md) |
-| `tiangong-pptx` | PPTX 只读导入：幻灯片、形状、文本、版式/母版/主题链；不写文件 | [K-pptx-readonly.md](workflows/K-pptx-readonly.md) |
+| `tiangong-xlsx` | XLSX 导入、单元格与范围编辑、行列与工作表操作、保真另存；共享字符串、样式、合并区域与公式保留 | [I-xlsx-readonly.md](workflows/I-xlsx-readonly.md)、[J-xlsx-edit.md](workflows/J-xlsx-edit.md) |
+| `tiangong-pptx` | PPTX 导入、文本替换、形状几何、幻灯片增删排序、图片替换与保真另存；图表/动画保持只读 | [K-pptx-readonly.md](workflows/K-pptx-readonly.md)、[L-pptx-edit.md](workflows/L-pptx-edit.md) |
 | `tiangong-session` | 格式识别、打开状态、按格式保存策略、最近文件、自动保存接口、占用探测 | [M-session.md](workflows/M-session.md) |
 | `tiangong-cli` | `tiangong` 命令行的 `inspect`/`verify`/`hash`/`export`/`replace`/`benchmark`/`validate`/`import` | [N-cli.md](workflows/N-cli.md) |
 
@@ -31,21 +31,22 @@
 | G | DOCX 可编辑范围 12 项与能力开关，分 6 轮落地 | `partial`：第 1–10 项 Editable，第 11–12 项 `deliberately unsupported` | 合并提交 `7360f9e`、`cfca6e1`、`49f1629`、`6662c98`、`43a2a71`、`f5fc46b`；[docx-editable-scope.md](architecture/docx-editable-scope.md) |
 | H | DOCX 写入策略：临时文件—校验—替换，失败保留原文件 | `done` | `8964550`；[H-docx-write-strategy.md](workflows/H-docx-write-strategy.md) |
 | I | XLSX 只读导入 | `done`（只读范围） | `c624e68`；[I-xlsx-readonly.md](workflows/I-xlsx-readonly.md) |
-| J | 本基线未实现的工作流（字母序位于 I 与 K 之间；任务定义未记录） | `pending`：本基线无代码、文档或提交 | 未记录 |
+| J | XLSX 编辑：单元格/批量填充、行列增删、工作表增删改名、公式与样式保留、合并区域、保真另存、增量内存 | `done` | `b2f6580`；[J-xlsx-edit.md](workflows/J-xlsx-edit.md) |
 | K | PPTX 只读导入 | `done`（只读范围） | `2a0b483`；[K-pptx-readonly.md](workflows/K-pptx-readonly.md) |
-| L | 本基线未实现的工作流（字母序位于 K 之后；任务定义未记录） | `pending`：本基线无代码、文档或提交 | 未记录 |
+| L | PPTX 编辑：文本替换、形状几何、幻灯片增删排序、图片替换、保真另存 | `done` | `ffaba58`；[L-pptx-edit.md](workflows/L-pptx-edit.md) |
 | M | 格式识别与会话管理 | `done` | `ea4ed9e`；[M-session.md](workflows/M-session.md) |
 | N | 命令行与无界面验证前端 | `done`（仅本地验证；无 Office 产物、无 GUI） | `0c414e4`、`358a804`；[N-cli.md](workflows/N-cli.md) |
 | O / P | 桌面前端（窗口、输入法、工具栏等） | `pending`：工作区没有 GUI crate | 未记录 |
 | Q | 持续集成与依赖许可策略 | `partial`：配置与本地验证完成，GitHub runner 从未执行 | `78abe85`；[Q-ci.md](workflows/Q-ci.md)、[.github/workflows/ci.yml](../.github/workflows/ci.yml)、[deny.toml](../deny.toml) |
-| R | 安全加固（其他工作流并行推进） | `in progress`：不属于本基线，本基线没有 R 的文档或提交，不能断言已完成 | 未记录（本分支没有 `docs/workflows/R-security.md`） |
-| S | 文档和提交规范（本文档） | `done` | [S-docs-conventions.md](workflows/S-docs-conventions.md)、[docs/README.md](README.md)、[compatibility-matrix.md](architecture/compatibility-matrix.md)、[scripts/check-docs.sh](../scripts/check-docs.sh) |
+| R | 安全与鲁棒性：容器预算、XML 深度/属性、路径穿越、恶意压缩包、损坏包恢复 | `done` | `cc1df5e`；[R-security.md](workflows/R-security.md) |
+| S | 文档和提交规范（本文档） | `done` | `fb015ea`；[S-docs-conventions.md](workflows/S-docs-conventions.md)、[docs/README.md](README.md)、[compatibility-matrix.md](architecture/compatibility-matrix.md)、[scripts/check-docs.sh](../scripts/check-docs.sh) |
 
 说明：
 
 - A–F 是 DOCX 核心的连续批次，本基线只留下部分单独的 B/C/D 报告与 E 的架构文档；A 与 F 的原始任务书不在仓库内，故不逐项断言。
 - G 的 11–12 项（修订、字段与目录）是**有意不支持**：接受/拒绝修订需要修订栈与结果重排，更新字段/目录需要重算并替换结果 run，都会改变 run 结构，与“段落身份 + 文本槽保真写回”模型不兼容，理由见 [docx-editable-scope.md §4](architecture/docx-editable-scope.md)。
-- J/L 与 O/P 没有代码或文档，不能从相邻只读 crate 或前端规划的存在推断为已完成；其任务定义未记录在仓库内。
+- O/P 没有代码或文档，不能由前端规划的存在推断为已完成；其任务定义未记录在仓库内。J/L 的结构编辑边界（XLSX 公式引用不随行列平移、PPTX 图表/动画只读等）见各自报告，不在此重复。
+- 当前集成基线的工作区测试：`cargo test --workspace` 为 332 passed（docx/xlsx/pptx/session/cli 合计），详见各工作流报告与提交 `Validation:` 行。
 
 ## 4. 验证证据在哪里
 
