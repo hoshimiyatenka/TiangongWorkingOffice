@@ -1,5 +1,9 @@
 [workspace]
-members = ["crates/tiangong-docx", "crates/tiangong-xlsx"]
+members = [
+    "crates/tiangong-docx",
+    "crates/tiangong-pptx",
+    "crates/tiangong-xlsx",
+]
 resolver = "3"
 
 [workspace.package]
