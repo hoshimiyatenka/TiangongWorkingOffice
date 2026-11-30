@@ -368,6 +368,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tiangong-session"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "tiangong-docx",
+ "tiangong-pptx",
+ "tiangong-xlsx",
+ "zip",
+]
+
+[[package]]
 name = "tiangong-xlsx"
 version = "0.1.0"
 dependencies = [

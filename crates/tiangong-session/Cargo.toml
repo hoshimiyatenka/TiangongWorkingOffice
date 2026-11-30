@@ -1,0 +1,26 @@
+[package]
+name = "tiangong-session"
+description = "UI-independent document sessions for Tiangong Office: format detection, open state, save policy, recent files, autosave interface and lock probing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+# The three format crates of this workspace. This crate composes their public
+# import and DOCX writer APIs and adds no third-party dependency of its own.
+tiangong-docx = { path = "../tiangong-docx" }
+tiangong-xlsx = { path = "../tiangong-xlsx" }
+tiangong-pptx = { path = "../tiangong-pptx" }
+
+[dev-dependencies]
+# MIT OR Apache-2.0; temporary directories for the file-level session tests.
+tempfile = "3.20.0"
+# MIT; the tests build their own minimal DOCX/XLSX/PPTX packages, because the
+# package builders of the format crates are private to their test binaries.
+zip = { version = "2.2.2", default-features = false, features = ["deflate"] }
+
+[lints.rust]
+unsafe_code = "forbid"
