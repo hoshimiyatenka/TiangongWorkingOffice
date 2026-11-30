@@ -276,10 +276,32 @@ impl ImportedDocx {
     ///
     /// This ignores the original package entirely. Use
     /// [`ImportedDocx::write_fidelity_copy`] to keep the original layout.
-    /// The destination is replaced atomically, so passing the import's source
-    /// file replaces it with the plain-text package.
+    /// Only body paragraphs are written: paragraphs imported from header and
+    /// footer parts are not part of the new minimal package's body, because the
+    /// minimal writer creates no header or footer parts. The destination is
+    /// replaced atomically, so passing the import's source file replaces it
+    /// with the plain-text package.
     pub fn write_as_new_docx(&self, destination: impl AsRef<Path>) -> Result<(), DocxError> {
-        write_new_docx_file(&self.document, destination)
+        write_new_docx_file(&self.body_document(), destination)
+    }
+
+    /// Returns the model paragraphs that belong to the main document body.
+    ///
+    /// Paragraphs appended after import have no location metadata yet; they are
+    /// body paragraphs, so they are kept. Imported header and footer paragraphs
+    /// are skipped.
+    fn body_document(&self) -> Document {
+        let mut document = Document::new();
+        for (index, paragraph) in self.document.paragraphs().iter().enumerate() {
+            let is_body = self
+                .locations
+                .get(index)
+                .is_none_or(|location| matches!(location, ParagraphLocation::Body));
+            if is_body {
+                document.push_paragraph(paragraph.clone());
+            }
+        }
+        document
     }
 
     /// Writes a fidelity copy to a seekable writer.

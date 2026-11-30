@@ -3448,3 +3448,48 @@ fn an_empty_header_part_is_imported_without_paragraphs_or_errors() {
     );
     assert_unchanged_save_keeps_every_part(&source_package);
 }
+
+#[test]
+fn writing_a_header_footer_import_as_new_docx_keeps_only_body_paragraphs() {
+    let main = header_footer_main_document(
+        &simple_paragraph("body text"),
+        r#"<w:headerReference w:type="default" r:id="rId3"/><w:footerReference w:type="default" r:id="rId4"/>"#,
+    );
+    let header = header_xml(&simple_paragraph("header text"));
+    let footer = footer_xml(&simple_paragraph("footer text"));
+    let source_package = build_header_footer_package(
+        "word/document.xml",
+        &main,
+        &[
+            ("rId3", "header", "header1.xml"),
+            ("rId4", "footer", "footer1.xml"),
+        ],
+        &[
+            ("word/header1.xml", HEADER_CONTENT_TYPE, header.as_bytes()),
+            ("word/footer1.xml", FOOTER_CONTENT_TYPE, footer.as_bytes()),
+        ],
+    );
+
+    let imported = import_docx(Cursor::new(source_package)).unwrap();
+    assert_eq!(
+        paragraph_texts(imported.document()),
+        ["body text", "header text", "footer text"]
+    );
+
+    let directory = tempfile::tempdir().unwrap();
+    let target = directory.path().join("new.docx");
+    imported.write_as_new_docx(&target).unwrap();
+
+    let reopened = import_docx_file(&target).unwrap();
+    assert_eq!(
+        paragraph_texts(reopened.document()),
+        ["body text"],
+        "header and footer paragraphs must not leak into the new body"
+    );
+    assert!(
+        reopened
+            .paragraph_locations()
+            .iter()
+            .all(|location| matches!(location, ParagraphLocation::Body))
+    );
+}
