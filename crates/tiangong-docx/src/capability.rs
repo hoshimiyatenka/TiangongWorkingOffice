@@ -16,11 +16,12 @@
 //! Optional structures are reported only when the imported package contains
 //! them; hyperlink text, bookmark-adjacent text, simple list text (tranche 2),
 //! table cell paragraph text (tranche 3), header/footer paragraph text
-//! (tranche 4) and note paragraph text (tranche 5) are also `Editable` now,
-//! while their markup stays preserved byte-for-byte. Header/footer text and note
-//! text are the two structures whose state is decided per import: their static
-//! default is the read-only or unsupported state a package gets when no
-//! referenced part could be imported, and the import overrides it.
+//! (tranche 4), note paragraph text (tranche 5) and comment paragraph text
+//! (tranche 6) are also `Editable` now, while their markup stays preserved
+//! byte-for-byte. Header/footer text, note text and comment text are the
+//! structures whose state is decided per import: their static default is the
+//! read-only or unsupported state a package gets when no referenced part could
+//! be imported, and the import overrides it.
 //!
 //! [`FidelityWarning`]: crate::FidelityWarning
 
@@ -167,8 +168,8 @@ impl CapabilityId {
             | Self::Bookmarks
             | Self::SimpleLists
             | Self::Tables => CapabilityState::Editable,
-            // Header and footer text is decided per import: the default here is
-            // the state a package gets when no referenced part could be
+            // Header/footer and comment text are decided per import: the default
+            // here is the state a package gets when no referenced part could be
             // imported, and the import overrides it when one could. Notes use
             // the same rule with an `Unsupported` default, which is what keeps
             // note references out of the editable model when the notes part
@@ -212,7 +213,7 @@ impl CapabilityId {
                 "footnote and endnote parts and references are preserved verbatim; note text is only editable when a referenced notes part is imported, otherwise a paragraph with a note reference is not editable; adding or removing notes and changing numbering are not supported"
             }
             Self::Comments => {
-                "comment anchors and the comments part are preserved verbatim; comment text is not editable"
+                "comment anchors (w:commentRangeStart/w:commentRangeEnd), comment references and the comments part are preserved verbatim; comment text is editable only when the comments part is imported, otherwise a paragraph with a comment reference is not editable; adding or removing comments, repointing references and editing comment metadata are not supported"
             }
             Self::TrackedRevisions => {
                 "tracked revisions are preserved verbatim; a paragraph containing revision markup is not editable"
