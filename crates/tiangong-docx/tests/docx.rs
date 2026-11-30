@@ -157,7 +157,7 @@ fn reports_missing_office_document_relationship() {
 }
 
 #[test]
-fn rejects_table_instead_of_flattening_it() {
+fn preserves_table_as_opaque_content_instead_of_flattening_it() {
     let body =
         r#"<w:tbl><w:tr><w:tc><w:p><w:r><w:t>table cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
     let package = test_package(
@@ -165,11 +165,9 @@ fn rejects_table_instead_of_flattening_it() {
         Some("word/document.xml"),
         &document_xml(body),
     );
-    let error = import_docx(Cursor::new(package)).unwrap_err();
-    assert!(
-        matches!(error, DocxError::UnsupportedStructure(ref element) if element == "w:tbl"),
-        "{error:?}"
-    );
+    let imported = import_docx(Cursor::new(package)).unwrap();
+    assert!(imported.document().paragraphs().is_empty());
+    assert!(imported.warnings().is_empty());
 }
 
 #[test]

@@ -8,6 +8,10 @@
 //!
 //! The model intentionally contains only the information that the current
 //! plain-text DOCX scope can preserve: paragraphs and their ordered text runs.
+//! Imported paragraph identities and per-slot text boundaries travel with the
+//! model so fidelity save can write back the exact distribution of edited text.
+
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A document containing ordered paragraphs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -55,11 +59,52 @@ impl Document {
     }
 }
 
+/// A stable identity assigned to an imported paragraph.
+///
+/// The identity combines a per-import source token and the editable paragraph
+/// index, so identities from different imports cannot collide. Identities are
+/// preserved by editing operations, so a save can detect paragraph reordering
+/// or replacement instead of writing text into the wrong original location.
+/// They are metadata and are ignored by [`Paragraph`] equality.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ParagraphId(u64);
+
+impl ParagraphId {
+    /// Returns the packed numeric identity.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+
+    pub(crate) fn from_import(import: u64, index: usize) -> Self {
+        let index = u32::try_from(index).unwrap_or(u32::MAX);
+        Self((import << 32) | u64::from(index))
+    }
+}
+
+pub(crate) fn next_import_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// A paragraph containing zero or more text runs.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct Paragraph {
     runs: Vec<TextRun>,
+    id: Option<ParagraphId>,
+    /// Byte boundaries that partition the current paragraph text into the
+    /// original document's text nodes. Only imported paragraphs whose text is
+    /// written back faithfully carry this; it is metadata ignored by equality.
+    slot_bounds: Option<Vec<usize>>,
 }
+
+impl PartialEq for Paragraph {
+    fn eq(&self, other: &Self) -> bool {
+        self.runs == other.runs
+    }
+}
+
+impl Eq for Paragraph {}
 
 impl Paragraph {
     /// Creates an empty paragraph.
@@ -71,7 +116,55 @@ impl Paragraph {
     /// Creates a paragraph from complete text runs.
     #[must_use]
     pub fn from_runs(runs: impl Into<Vec<TextRun>>) -> Self {
-        Self { runs: runs.into() }
+        Self {
+            runs: runs.into(),
+            id: None,
+            slot_bounds: None,
+        }
+    }
+
+    pub(crate) fn from_runs_with_id(runs: Vec<TextRun>, id: ParagraphId) -> Self {
+        Self {
+            runs,
+            id: Some(id),
+            slot_bounds: None,
+        }
+    }
+
+    pub(crate) fn from_runs_with_id_and_bounds(
+        runs: Vec<TextRun>,
+        id: ParagraphId,
+        slot_bounds: Vec<usize>,
+    ) -> Self {
+        Self {
+            runs,
+            id: Some(id),
+            slot_bounds: Some(slot_bounds),
+        }
+    }
+
+    pub(crate) fn from_runs_with_optional_id(runs: Vec<TextRun>, id: Option<ParagraphId>) -> Self {
+        Self {
+            runs,
+            id,
+            slot_bounds: None,
+        }
+    }
+
+    /// Returns the imported paragraph identity, if this value came from a DOCX
+    /// import.
+    #[must_use]
+    pub const fn id(&self) -> Option<ParagraphId> {
+        self.id
+    }
+
+    /// Returns the original-text-node byte boundaries of the current text.
+    pub(crate) fn slot_bounds(&self) -> Option<&[usize]> {
+        self.slot_bounds.as_deref()
+    }
+
+    pub(crate) fn set_slot_bounds(&mut self, slot_bounds: Option<Vec<usize>>) {
+        self.slot_bounds = slot_bounds;
     }
 
     /// Returns the runs in visual order.

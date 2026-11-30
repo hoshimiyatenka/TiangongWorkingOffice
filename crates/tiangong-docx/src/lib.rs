@@ -4,25 +4,38 @@
 // This file is part of Tiangong Office. See LICENSE and
 // LICENSE-ATTRIBUTION.md for the applicable license and attribution terms.
 
-//! UI-independent plain-text DOCX support for Tiangong Office.
+//! UI-independent DOCX support for Tiangong Office.
 //!
-//! The supported import scope is visible text organized as WordprocessingML
-//! paragraphs and runs. Import resolves the main document through the OPC root
-//! relationship and content-type declaration. Structures that cannot be
-//! represented by [`Document`] are rejected instead of flattened.
+//! The editable model contains ordinary WordprocessingML body paragraphs and
+//! their text runs. Import resolves the main document through the OPC root
+//! relationship and content-type declaration and retains the original package.
 //!
-//! [`Editor`] provides stateful grapheme-aligned editing with incremental undo/redo.`n//!`n//! Use [`import_docx`] or [`import_docx_file`] to obtain an editable
-//! [`ImportedDocx`], and [`write_new_docx`] or [`write_new_docx_file`] to create
-//! a new package. There is deliberately no operation that writes the source
-//! document back in place.
+//! [`Editor`] provides stateful grapheme-aligned editing with incremental
+//! undo/redo.
+//!
+//! Use [`import_docx`] or [`import_docx_file`] to obtain an editable
+//! [`ImportedDocx`]. Two exports are available:
+//!
+//! - [`write_new_docx`] / [`write_new_docx_file`] create a new minimal
+//!   plain-text package from the model.
+//! - [`ImportedDocx::write_fidelity_copy`] /
+//!   [`ImportedDocx::write_fidelity_copy_file`] copy the original package and
+//!   rewrite only changed text nodes, keeping styles, images, tables and other
+//!   parts intact.
+//!
+//! Regions that cannot be written back reliably (fields, tracked revisions,
+//! drawings, equations, hyperlinks) are preserved verbatim but reported through
+//! [`ImportedDocx::warnings`]. There is deliberately no operation that writes
+//! the source document in place.
 
 #![forbid(unsafe_code)]
 
 mod document;
 mod docx;
 mod editor;
+mod fidelity;
 
-pub use document::{Document, Paragraph, TextRun};
+pub use document::{Document, Paragraph, ParagraphId, TextRun};
 pub use docx::{
     DocxError, ImportedDocx, import_docx, import_docx_file, write_new_docx, write_new_docx_file,
 };
@@ -30,3 +43,4 @@ pub use editor::{
     DEFAULT_HISTORY_BUDGET_BYTES, DEFAULT_MAX_HISTORY_TRANSACTIONS, EditError, EditOutcome, Editor,
     HistoryStats, TextPosition, TextRange,
 };
+pub use fidelity::FidelityWarning;

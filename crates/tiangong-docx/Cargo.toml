@@ -1,6 +1,6 @@
 [package]
 name = "tiangong-docx"
-description = "UI-independent DOCX plain-text import and new-document export for Tiangong Office"
+description = "UI-independent DOCX text import, new-document export and fidelity save-as for Tiangong Office"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,12 +9,18 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-# These crates are MIT- or MIT/Apache-2.0-licensed and compatible with the project license.
+# These crates use MIT, Apache-2.0, or MIT/Apache-2.0 licenses compatible with the project license.
 # Deflate support is sufficient because this crate creates ordinary DOCX ZIP entries only.
 quick-xml = "0.37.2"
+# Apache-2.0; computes the text-node ranges that changed inside edited paragraphs.
+similar = "3.2.1"
 tempfile = "3.20.0"
 zip = { version = "2.2.2", default-features = false, features = ["deflate"] }
 unicode-segmentation = "1.12.0"
+
+[dev-dependencies]
+# MIT OR Apache-2.0; used only by acceptance tests to compare part hashes.
+sha2 = "0.10.9"
 
 [lints.rust]
 unsafe_code = "forbid"

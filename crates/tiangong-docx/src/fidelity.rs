@@ -1,0 +1,1249 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 hoshimiyatenka
+//
+// This file is part of Tiangong Office. See LICENSE and
+// LICENSE-ATTRIBUTION.md for the applicable license and attribution terms.
+
+//! Mapping between the editable plain-text model and the original main
+//! document XML.
+//!
+//! Only ordinary body paragraphs whose inline content is plain text are
+//! exposed for editing. Their byte spans and text-node positions are recorded
+//! so a save can rewrite just the changed text nodes and copy every other byte
+//! of the original package.
+//!
+//! Tables, drawings, fields, tracked revisions, equations, hyperlinks and other
+//! structures are preserved verbatim but are not editable. Each such body
+//! paragraph produces a [`FidelityWarning`].
+
+use quick_xml::Reader;
+use quick_xml::events::{BytesStart, BytesText, Event};
+use similar::{DiffTag, TextDiff};
+use std::fmt;
+use std::ops::Range;
+
+use crate::document::next_import_id;
+use crate::docx::{DocxError, STRICT_WORD_NAMESPACE, TRANSITIONAL_WORD_NAMESPACE};
+use crate::{Document, Paragraph, ParagraphId, TextRun};
+
+const PART: &str = "word/document.xml";
+
+/// A preserved but non-editable region reported during import.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FidelityWarning {
+    message: String,
+}
+
+impl FidelityWarning {
+    /// Returns a human-readable description of the preserved region.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+/// The original package and the mapping needed for fidelity save-as.
+#[derive(Clone)]
+pub(crate) struct FaithfulSource {
+    pub(crate) package: Vec<u8>,
+    pub(crate) main_part_name: String,
+    pub(crate) main_xml: Vec<u8>,
+    pub(crate) main_bom: bool,
+    pub(crate) paragraphs: Vec<ParagraphTemplate>,
+    pub(crate) warnings: Vec<FidelityWarning>,
+}
+
+impl fmt::Debug for FaithfulSource {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("FaithfulSource")
+            .field("main_part_name", &self.main_part_name)
+            .field("main_xml_bytes", &self.main_xml.len())
+            .field("package_bytes", &self.package.len())
+            .field("paragraphs", &self.paragraphs)
+            .field("warnings", &self.warnings)
+            .finish()
+    }
+}
+
+impl FaithfulSource {
+    pub(crate) fn warnings(&self) -> &[FidelityWarning] {
+        &self.warnings
+    }
+
+    /// Writes the current model back into the original main document XML.
+    ///
+    /// Every paragraph must still exist. Only text-node content of changed
+    /// paragraphs is replaced; all other bytes are copied from the source.
+    pub(crate) fn render_main_document(&self, document: &Document) -> Result<Vec<u8>, DocxError> {
+        crate::docx::validate_text(document)?;
+        if document.paragraphs().len() != self.paragraphs.len() {
+            return Err(DocxError::UnsupportedFidelityEdit(format!(
+                "the document has {} paragraphs but the source has {}; fidelity save-as only rewrites text inside existing paragraphs",
+                document.paragraphs().len(),
+                self.paragraphs.len()
+            )));
+        }
+
+        let mut output = Vec::with_capacity(self.main_xml.len());
+        let mut cursor = 0;
+        for (index, (paragraph, template)) in document
+            .paragraphs()
+            .iter()
+            .zip(&self.paragraphs)
+            .enumerate()
+        {
+            if paragraph.id() != Some(template.id) {
+                return Err(DocxError::UnsupportedFidelityEdit(format!(
+                    "paragraph {index} is not the paragraph imported at that position; reordering or replacing paragraphs is not supported by fidelity save-as"
+                )));
+            }
+            if template.start < cursor
+                || template.start > template.end
+                || template.end > self.main_xml.len()
+            {
+                return Err(invalid_package("paragraph mapping is not ordered"));
+            }
+            output.extend_from_slice(&self.main_xml[cursor..template.start]);
+            render_paragraph(&mut output, &self.main_xml, template, paragraph)?;
+            cursor = template.end;
+        }
+        output.extend_from_slice(&self.main_xml[cursor..]);
+        Ok(output)
+    }
+}
+
+/// Writes one paragraph, choosing the exact text-node distribution when the
+/// editor tracked it and falling back to a text diff for direct model changes.
+///
+/// The fast path copies the original bytes when the text and its distribution
+/// across the original text nodes are both unchanged. Net text that returns to
+/// its original value still gets rewritten when the distribution changed, so a
+/// deleted duplicate character is not silently restored.
+fn render_paragraph(
+    output: &mut Vec<u8>,
+    xml: &[u8],
+    template: &ParagraphTemplate,
+    paragraph: &Paragraph,
+) -> Result<(), DocxError> {
+    let text = paragraph_text(paragraph);
+    let bounds = consistent_bounds(paragraph, template, &text);
+    if text == template.original_text
+        && (template.slots.is_empty() || bounds == Some(template.original_bounds.as_slice()))
+    {
+        output.extend_from_slice(&xml[template.start..template.end]);
+        return Ok(());
+    }
+
+    if template.self_closing {
+        return render_expanded_self_closing(output, xml, template, &text);
+    }
+    if template.slots.is_empty() {
+        return render_generated_run(output, xml, template, &text);
+    }
+
+    let slot_texts = match bounds {
+        Some(bounds) => slot_texts_from_bounds(bounds, &text),
+        // Direct mutations do not maintain bounds; fall back to a text diff.
+        None => distribute_text(template, &text),
+    };
+    render_slots(output, xml, template, &slot_texts)
+}
+
+/// Returns the slot boundaries only when they describe `text` for this
+/// template; a stale or externally mutated paragraph is treated as untracked.
+fn consistent_bounds<'a>(
+    paragraph: &'a Paragraph,
+    template: &ParagraphTemplate,
+    text: &str,
+) -> Option<&'a [usize]> {
+    let bounds = paragraph.slot_bounds()?;
+    if bounds.len() != template.slots.len() + 1
+        || bounds.first() != Some(&0)
+        || bounds.last() != Some(&text.len())
+        || bounds.windows(2).any(|pair| pair[0] > pair[1])
+        || !bounds.iter().all(|bound| text.is_char_boundary(*bound))
+    {
+        return None;
+    }
+    Some(bounds)
+}
+
+fn slot_texts_from_bounds(bounds: &[usize], text: &str) -> Vec<String> {
+    bounds
+        .windows(2)
+        .map(|pair| text[pair[0]..pair[1]].to_owned())
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ParagraphTemplate {
+    id: ParagraphId,
+    start: usize,
+    end: usize,
+    self_closing: bool,
+    qualified_name: String,
+    original_text: String,
+    original_bounds: Vec<usize>,
+    slots: Vec<TextSlot>,
+}
+
+#[derive(Debug, Clone)]
+struct TextSlot {
+    open_tag_start: usize,
+    open_tag_end: usize,
+    content_end: usize,
+    text_start: usize,
+    text: String,
+}
+
+pub(crate) struct FaithfulParse {
+    pub(crate) document: Document,
+    pub(crate) paragraphs: Vec<ParagraphTemplate>,
+    pub(crate) warnings: Vec<FidelityWarning>,
+}
+
+pub(crate) fn parse_faithful_document(xml: &[u8]) -> Result<FaithfulParse, DocxError> {
+    if xml.starts_with(&[0xFF, 0xFE]) || xml.starts_with(&[0xFE, 0xFF]) {
+        return Err(invalid_package(
+            "UTF-16 main document XML is not supported by fidelity save-as",
+        ));
+    }
+    Parser::new(xml, next_import_id()).parse()
+}
+
+fn paragraph_text(paragraph: &Paragraph) -> String {
+    let capacity = paragraph
+        .runs()
+        .iter()
+        .map(|run| run.text().len())
+        .sum::<usize>();
+    let mut text = String::with_capacity(capacity);
+    for run in paragraph.runs() {
+        text.push_str(run.text());
+    }
+    text
+}
+
+/// Returns the byte boundaries that partition the original text into its text
+/// nodes, or `None` when they would not describe the whole paragraph text.
+fn paragraph_bounds(slots: &[TextSlot], text_len: usize) -> Option<Vec<usize>> {
+    if slots.is_empty() {
+        return None;
+    }
+    let mut bounds = Vec::with_capacity(slots.len() + 1);
+    bounds.push(0);
+    let mut offset = 0;
+    for slot in slots {
+        offset += slot.text.len();
+        bounds.push(offset);
+    }
+    (offset == text_len).then_some(bounds)
+}
+
+fn render_slots(
+    output: &mut Vec<u8>,
+    xml: &[u8],
+    template: &ParagraphTemplate,
+    slot_texts: &[String],
+) -> Result<(), DocxError> {
+    let mut cursor = template.start;
+    for (slot, new_slot_text) in template.slots.iter().zip(slot_texts) {
+        if slot.open_tag_start < cursor
+            || slot.open_tag_start > slot.open_tag_end
+            || slot.content_end < slot.open_tag_end
+            || slot.content_end > template.end
+        {
+            return Err(invalid_package("text-node mapping is not ordered"));
+        }
+        output.extend_from_slice(&xml[cursor..slot.open_tag_start]);
+        if new_slot_text == &slot.text {
+            output.extend_from_slice(&xml[slot.open_tag_start..slot.content_end]);
+        } else {
+            let open_tag = &xml[slot.open_tag_start..slot.open_tag_end];
+            if needs_space_preservation(new_slot_text) {
+                push_open_tag_with_preserve(output, open_tag);
+            } else {
+                output.extend_from_slice(open_tag);
+            }
+            push_escaped(output, new_slot_text);
+        }
+        cursor = slot.content_end;
+    }
+    output.extend_from_slice(&xml[cursor..template.end]);
+    Ok(())
+}
+
+fn render_expanded_self_closing(
+    output: &mut Vec<u8>,
+    xml: &[u8],
+    template: &ParagraphTemplate,
+    new_text: &str,
+) -> Result<(), DocxError> {
+    let raw = &xml[template.start..template.end];
+    let mut open = raw.to_vec();
+    if open.pop() != Some(b'>') {
+        return Err(invalid_package(
+            "self-closing paragraph has no closing bracket",
+        ));
+    }
+    while matches!(open.last(), Some(b'/' | b' ' | b'\t' | b'\r' | b'\n')) {
+        open.pop();
+    }
+    open.push(b'>');
+    output.extend_from_slice(&open);
+    push_generated_run(output, &template.qualified_name, new_text);
+    output.extend_from_slice(b"</");
+    output.extend_from_slice(template.qualified_name.as_bytes());
+    output.push(b'>');
+    Ok(())
+}
+
+fn render_generated_run(
+    output: &mut Vec<u8>,
+    xml: &[u8],
+    template: &ParagraphTemplate,
+    new_text: &str,
+) -> Result<(), DocxError> {
+    let relative = xml[template.start..template.end]
+        .iter()
+        .rposition(|byte| *byte == b'<')
+        .ok_or_else(|| invalid_package("paragraph has no closing element"))?;
+    let end_tag_start = template.start + relative;
+    output.extend_from_slice(&xml[template.start..end_tag_start]);
+    push_generated_run(output, &template.qualified_name, new_text);
+    output.extend_from_slice(&xml[end_tag_start..template.end]);
+    Ok(())
+}
+
+fn push_generated_run(output: &mut Vec<u8>, paragraph_name: &str, text: &str) {
+    let prefix = paragraph_name
+        .split_once(':')
+        .map_or("", |(prefix, _)| prefix);
+    let qualified = |local: &str| {
+        if prefix.is_empty() {
+            local.to_owned()
+        } else {
+            format!("{prefix}:{local}")
+        }
+    };
+    let run = qualified("r");
+    let text_element = qualified("t");
+    output.push(b'<');
+    output.extend_from_slice(run.as_bytes());
+    output.push(b'>');
+    output.push(b'<');
+    output.extend_from_slice(text_element.as_bytes());
+    output.extend_from_slice(b" xml:space=\"preserve\">");
+    push_escaped(output, text);
+    output.extend_from_slice(b"</");
+    output.extend_from_slice(text_element.as_bytes());
+    output.push(b'>');
+    output.extend_from_slice(b"</");
+    output.extend_from_slice(run.as_bytes());
+    output.push(b'>');
+}
+
+fn distribute_text(template: &ParagraphTemplate, new_text: &str) -> Vec<String> {
+    let slots = &template.slots;
+    let mut texts = slots
+        .iter()
+        .map(|slot| slot.text.clone())
+        .collect::<Vec<_>>();
+    // Apply each changed range independently, newest-to-oldest, so untouched
+    // text between two edits keeps the run and formatting it came from.
+    for hunk in changed_hunks(&template.original_text, new_text)
+        .iter()
+        .rev()
+    {
+        let (start_slot, start_offset) = locate_slot(slots, hunk.old.start);
+        let (end_slot, end_offset) = locate_slot(slots, hunk.old.end);
+        if start_slot == end_slot {
+            let slot = &texts[start_slot];
+            texts[start_slot] = format!(
+                "{}{}{}",
+                &slot[..start_offset],
+                hunk.inserted,
+                &slot[end_offset..]
+            );
+        } else {
+            texts[start_slot] = format!("{}{}", &texts[start_slot][..start_offset], hunk.inserted);
+            for text in &mut texts[start_slot + 1..end_slot] {
+                text.clear();
+            }
+            texts[end_slot] = texts[end_slot][end_offset..].to_owned();
+        }
+    }
+    texts
+}
+
+struct TextHunk<'a> {
+    old: Range<usize>,
+    inserted: &'a str,
+}
+
+fn changed_hunks<'a>(old_text: &str, new_text: &'a str) -> Vec<TextHunk<'a>> {
+    let old_offsets = char_offsets(old_text);
+    let new_offsets = char_offsets(new_text);
+    TextDiff::from_chars(old_text, new_text)
+        .ops()
+        .iter()
+        .filter_map(|operation| {
+            if operation.tag() == DiffTag::Equal {
+                return None;
+            }
+            let old_range = operation.old_range();
+            let new_range = operation.new_range();
+            Some(TextHunk {
+                old: old_offsets[old_range.start]..old_offsets[old_range.end],
+                inserted: &new_text[new_offsets[new_range.start]..new_offsets[new_range.end]],
+            })
+        })
+        .collect()
+}
+
+fn char_offsets(text: &str) -> Vec<usize> {
+    let mut offsets = text
+        .char_indices()
+        .map(|(offset, _)| offset)
+        .collect::<Vec<_>>();
+    offsets.push(text.len());
+    offsets
+}
+
+fn locate_slot(slots: &[TextSlot], offset: usize) -> (usize, usize) {
+    for (index, slot) in slots.iter().enumerate() {
+        let start = slot.text_start;
+        let end = start + slot.text.len();
+        if offset < end {
+            return (index, offset - start);
+        }
+        if offset == end && index + 1 == slots.len() {
+            return (index, slot.text.len());
+        }
+    }
+    let last = slots.len() - 1;
+    (last, slots[last].text.len())
+}
+
+fn needs_space_preservation(text: &str) -> bool {
+    text.chars().next().is_some_and(char::is_whitespace)
+        || text.chars().next_back().is_some_and(char::is_whitespace)
+}
+
+fn push_open_tag_with_preserve(output: &mut Vec<u8>, open_tag: &[u8]) {
+    if let Some((value_start, value_end)) = attribute_value_range(open_tag, b"xml:space") {
+        if &open_tag[value_start..value_end] == b"preserve" {
+            output.extend_from_slice(open_tag);
+        } else {
+            output.extend_from_slice(&open_tag[..value_start]);
+            output.extend_from_slice(b"preserve");
+            output.extend_from_slice(&open_tag[value_end..]);
+        }
+        return;
+    }
+    let Some((&last, rest)) = open_tag.split_last() else {
+        return;
+    };
+    output.extend_from_slice(rest);
+    output.extend_from_slice(b" xml:space=\"preserve\"");
+    output.push(last);
+}
+
+/// Returns the value range of a named attribute in a start tag.
+///
+/// The scan walks attribute names, so `xml:space` appearing only inside another
+/// attribute's value (for example a namespace URI) is not mistaken for the
+/// attribute itself.
+fn attribute_value_range(open_tag: &[u8], name: &[u8]) -> Option<(usize, usize)> {
+    let mut index = 0;
+    if open_tag.get(index) != Some(&b'<') {
+        return None;
+    }
+    index += 1;
+    while index < open_tag.len() && !is_tag_delimiter(open_tag[index]) {
+        index += 1;
+    }
+    loop {
+        while index < open_tag.len() && open_tag[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        match *open_tag.get(index)? {
+            b'>' => return None,
+            b'/' => {
+                index += 1;
+                continue;
+            }
+            _ => {}
+        }
+        let name_start = index;
+        while index < open_tag.len() && !is_tag_delimiter(open_tag[index]) {
+            index += 1;
+        }
+        let name_end = index;
+        while index < open_tag.len() && open_tag[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if open_tag.get(index) != Some(&b'=') {
+            return None;
+        }
+        index += 1;
+        while index < open_tag.len() && open_tag[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        let quote = *open_tag.get(index)?;
+        if quote != b'"' && quote != b'\'' {
+            return None;
+        }
+        index += 1;
+        let value_start = index;
+        while index < open_tag.len() && open_tag[index] != quote {
+            index += 1;
+        }
+        let value_end = index;
+        open_tag.get(index)?;
+        index += 1;
+        if &open_tag[name_start..name_end] == name {
+            return Some((value_start, value_end));
+        }
+    }
+}
+
+fn is_tag_delimiter(byte: u8) -> bool {
+    byte.is_ascii_whitespace() || matches!(byte, b'=' | b'>' | b'/')
+}
+
+fn push_escaped(output: &mut Vec<u8>, text: &str) {
+    for character in text.chars() {
+        match character {
+            '&' => output.extend_from_slice(b"&amp;"),
+            '<' => output.extend_from_slice(b"&lt;"),
+            '>' => output.extend_from_slice(b"&gt;"),
+            _ => {
+                let mut buffer = [0_u8; 4];
+                output.extend_from_slice(character.encode_utf8(&mut buffer).as_bytes());
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Node {
+    Document,
+    Body,
+    Paragraph(usize),
+    ParagraphProps(usize),
+    Run(usize),
+    RunProps(usize),
+    Text(usize),
+    Opaque(Option<usize>),
+}
+
+#[derive(Clone, Copy)]
+enum Parent {
+    Root,
+    Document,
+    Body,
+    Paragraph(usize),
+    ParagraphProps(usize),
+    Run(usize),
+    RunProps(usize),
+    Text,
+    Opaque(Option<usize>),
+}
+
+fn parent_of(node: Option<Node>) -> Parent {
+    match node {
+        None => Parent::Root,
+        Some(Node::Document) => Parent::Document,
+        Some(Node::Body) => Parent::Body,
+        Some(Node::Paragraph(capture)) => Parent::Paragraph(capture),
+        Some(Node::ParagraphProps(capture)) => Parent::ParagraphProps(capture),
+        Some(Node::Run(capture)) => Parent::Run(capture),
+        Some(Node::RunProps(capture)) => Parent::RunProps(capture),
+        Some(Node::Text(_)) => Parent::Text,
+        Some(Node::Opaque(capture)) => Parent::Opaque(capture),
+    }
+}
+
+fn current_capture(nodes: &[Node]) -> Option<usize> {
+    match nodes.last()? {
+        Node::Paragraph(capture)
+        | Node::ParagraphProps(capture)
+        | Node::Run(capture)
+        | Node::RunProps(capture)
+        | Node::Text(capture) => Some(*capture),
+        Node::Opaque(Some(capture)) => Some(*capture),
+        Node::Opaque(None) | Node::Document | Node::Body => None,
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ParagraphCapture {
+    start: usize,
+    qualified_name: String,
+    editable: bool,
+    runs: Vec<TextRun>,
+    run_text: Option<String>,
+    slots: Vec<TextSlot>,
+    text: String,
+}
+
+impl ParagraphCapture {
+    fn new(start: usize, qualified_name: String) -> Self {
+        Self {
+            start,
+            qualified_name,
+            editable: true,
+            runs: Vec::new(),
+            run_text: None,
+            slots: Vec::new(),
+            text: String::new(),
+        }
+    }
+}
+
+struct TextDraft {
+    capture: usize,
+    open_tag_start: usize,
+    open_tag_end: usize,
+    text_start: usize,
+    text: String,
+}
+
+struct Parser<'a> {
+    reader: Reader<&'a [u8]>,
+    nodes: Vec<Node>,
+    scopes: Vec<Vec<(String, String)>>,
+    captures: Vec<Option<ParagraphCapture>>,
+    draft: Option<TextDraft>,
+    templates: Vec<ParagraphTemplate>,
+    warnings: Vec<FidelityWarning>,
+    document: Document,
+    import: u64,
+    root_seen: bool,
+    body_count: usize,
+    body_closed: bool,
+    document_closed: bool,
+}
+
+impl<'a> Parser<'a> {
+    fn new(xml: &'a [u8], import: u64) -> Self {
+        Self {
+            reader: Reader::from_reader(xml),
+            nodes: Vec::new(),
+            scopes: Vec::new(),
+            captures: Vec::new(),
+            draft: None,
+            templates: Vec::new(),
+            warnings: Vec::new(),
+            document: Document::new(),
+            import,
+            root_seen: false,
+            body_count: 0,
+            body_closed: false,
+            document_closed: false,
+        }
+    }
+
+    fn parse(mut self) -> Result<FaithfulParse, DocxError> {
+        loop {
+            let event_start = position(&self.reader);
+            let event = self.reader.read_event().map_err(xml_error)?;
+            let event_end = position(&self.reader);
+            match event {
+                Event::Start(element) => self.on_start(&element, event_start, event_end)?,
+                Event::Empty(element) => self.on_empty(&element, event_start, event_end)?,
+                Event::End(_) => self.on_end(event_start, event_end)?,
+                Event::Text(text) => self.on_text(&text)?,
+                Event::CData(cdata) => self.on_cdata(&cdata)?,
+                Event::Decl(_) | Event::Comment(_) | Event::PI(_) => {}
+                Event::DocType(_) => {
+                    return Err(invalid_package("DOCTYPE declarations are not allowed"));
+                }
+                Event::Eof => break,
+            }
+        }
+
+        if !self.nodes.is_empty() {
+            return Err(invalid_package("the document XML is incomplete"));
+        }
+        if !self.root_seen || !self.document_closed {
+            return Err(invalid_package(
+                "the w:document root is missing or incomplete",
+            ));
+        }
+        if self.body_count != 1 || !self.body_closed {
+            return Err(invalid_package("exactly one complete w:body is required"));
+        }
+        if self.captures.iter().any(Option::is_some) {
+            return Err(invalid_package("a body paragraph was not closed"));
+        }
+        Ok(FaithfulParse {
+            document: self.document,
+            paragraphs: self.templates,
+            warnings: self.warnings,
+        })
+    }
+
+    fn on_start(
+        &mut self,
+        element: &BytesStart<'_>,
+        start: usize,
+        end: usize,
+    ) -> Result<(), DocxError> {
+        let (qualified_name, local, namespace) = self.declare(element)?;
+        let parent = parent_of(self.nodes.last().copied());
+
+        if let Some(capture) = current_capture(&self.nodes) {
+            if is_tracked_revision(&local) {
+                self.mark_not_editable(
+                    capture,
+                    &format!("contains a tracked revision (<{qualified_name}>)"),
+                );
+            }
+        }
+
+        let node = match parent {
+            Parent::Root => {
+                if self.root_seen || local != "document" || !is_word_namespace(namespace.as_deref())
+                {
+                    return Err(invalid_package(
+                        "the root must be w:document in the WordprocessingML namespace",
+                    ));
+                }
+                Node::Document
+            }
+            Parent::Document => {
+                if local == "body" && is_word_namespace(namespace.as_deref()) {
+                    self.body_count += 1;
+                    if self.body_count != 1 {
+                        return Err(invalid_package("w:body must appear exactly once"));
+                    }
+                    Node::Body
+                } else {
+                    // For example w:background. It is preserved but irrelevant
+                    // to the editable body.
+                    Node::Opaque(None)
+                }
+            }
+            Parent::Body => {
+                if is_word_namespace(namespace.as_deref()) && local == "p" {
+                    Node::Paragraph(self.new_paragraph(start, qualified_name))
+                } else if is_word_namespace(namespace.as_deref())
+                    && matches!(local.as_str(), "tbl" | "sectPr")
+                {
+                    Node::Opaque(None)
+                } else {
+                    self.warnings.push(FidelityWarning::new(format!(
+                        "body block <{qualified_name}> is preserved unchanged and is not editable"
+                    )));
+                    Node::Opaque(None)
+                }
+            }
+            Parent::ParagraphProps(capture) | Parent::RunProps(capture) => {
+                Node::Opaque(Some(capture))
+            }
+            Parent::Paragraph(capture) => {
+                self.start_paragraph_child(&local, namespace.as_deref(), capture)?
+            }
+            Parent::Run(capture) => {
+                self.start_run_child(&local, namespace.as_deref(), capture, start, end)?
+            }
+            Parent::Text => {
+                return Err(invalid_package("w:t must not contain elements"));
+            }
+            Parent::Opaque(capture) => Node::Opaque(capture),
+        };
+
+        if matches!(node, Node::Document) {
+            self.root_seen = true;
+        }
+        self.nodes.push(node);
+        Ok(())
+    }
+
+    fn on_empty(
+        &mut self,
+        element: &BytesStart<'_>,
+        start: usize,
+        end: usize,
+    ) -> Result<(), DocxError> {
+        let (qualified_name, local, namespace) = self.declare(element)?;
+        let parent = parent_of(self.nodes.last().copied());
+
+        if let Some(capture) = current_capture(&self.nodes) {
+            if is_tracked_revision(&local) {
+                self.mark_not_editable(
+                    capture,
+                    &format!("contains a tracked revision (<{qualified_name}>)"),
+                );
+            }
+        }
+
+        match parent {
+            Parent::Root => {
+                return Err(invalid_package("the w:document root must not be empty"));
+            }
+            Parent::Document => {
+                if local == "body" && is_word_namespace(namespace.as_deref()) {
+                    return Err(invalid_package("w:body must not be empty"));
+                }
+            }
+            Parent::Body => {
+                if is_word_namespace(namespace.as_deref()) && local == "p" {
+                    self.add_empty_paragraph(start, end, qualified_name);
+                } else if !(is_word_namespace(namespace.as_deref())
+                    && matches!(local.as_str(), "tbl" | "sectPr"))
+                {
+                    self.warnings.push(FidelityWarning::new(format!(
+                        "body block <{qualified_name}> is preserved unchanged and is not editable"
+                    )));
+                }
+            }
+            Parent::Paragraph(capture) => {
+                self.empty_paragraph_child(&local, namespace.as_deref(), capture);
+            }
+            Parent::ParagraphProps(_) | Parent::RunProps(_) => {}
+            Parent::Run(capture) => {
+                self.empty_run_child(&local, namespace.as_deref(), capture);
+            }
+            Parent::Text => {
+                return Err(invalid_package("w:t must not contain elements"));
+            }
+            Parent::Opaque(_) => {}
+        }
+        self.scopes.pop();
+        Ok(())
+    }
+
+    fn on_end(&mut self, start: usize, end: usize) -> Result<(), DocxError> {
+        let node = self
+            .nodes
+            .pop()
+            .ok_or_else(|| invalid_package("unexpected closing element"))?;
+        self.scopes.pop();
+        match node {
+            Node::Text(capture) => self.finish_text(capture, start),
+            Node::Run(capture) => self.finish_run(capture),
+            Node::Paragraph(capture) => self.finish_paragraph(capture, end),
+            Node::Body => {
+                if self.body_closed {
+                    return Err(invalid_package("w:body must appear exactly once"));
+                }
+                self.body_closed = true;
+                Ok(())
+            }
+            Node::Document => {
+                self.document_closed = true;
+                Ok(())
+            }
+            Node::ParagraphProps(_) | Node::RunProps(_) | Node::Opaque(_) => Ok(()),
+        }
+    }
+
+    fn on_text(&mut self, text: &BytesText<'_>) -> Result<(), DocxError> {
+        let decoded = text.unescape().map_err(xml_error_str)?.into_owned();
+        self.push_text(&decoded)
+    }
+
+    fn on_cdata(&mut self, cdata: &quick_xml::events::BytesCData<'_>) -> Result<(), DocxError> {
+        let decoded = cdata.decode().map_err(xml_error_str)?;
+        self.push_text(&decoded)
+    }
+
+    fn push_text(&mut self, text: &str) -> Result<(), DocxError> {
+        match self.nodes.last().copied() {
+            Some(Node::Text(capture)) => {
+                let draft = self
+                    .draft
+                    .as_mut()
+                    .filter(|draft| draft.capture == capture)
+                    .ok_or_else(|| invalid_package("text buffer is missing"))?;
+                draft.text.push_str(text);
+                Ok(())
+            }
+            Some(Node::Opaque(_)) => Ok(()),
+            _ if text.chars().all(char::is_whitespace) => Ok(()),
+            _ => Err(invalid_package(
+                "non-whitespace text appears outside a w:t element",
+            )),
+        }
+    }
+
+    fn new_paragraph(&mut self, start: usize, qualified_name: String) -> usize {
+        let index = self.captures.len();
+        self.captures
+            .push(Some(ParagraphCapture::new(start, qualified_name)));
+        index
+    }
+
+    fn add_empty_paragraph(&mut self, start: usize, end: usize, qualified_name: String) {
+        let index = self.new_paragraph(start, qualified_name.clone());
+        self.captures[index].take().expect("just inserted");
+        let id = ParagraphId::from_import(self.import, self.templates.len());
+        self.document
+            .push_paragraph(Paragraph::from_runs_with_id(Vec::new(), id));
+        self.templates.push(ParagraphTemplate {
+            id,
+            start,
+            end,
+            self_closing: true,
+            qualified_name,
+            original_text: String::new(),
+            original_bounds: Vec::new(),
+            slots: Vec::new(),
+        });
+    }
+
+    fn start_paragraph_child(
+        &mut self,
+        local: &str,
+        namespace: Option<&str>,
+        capture: usize,
+    ) -> Result<Node, DocxError> {
+        let Some(state) = self.captures[capture].as_ref() else {
+            return Err(invalid_package("paragraph state is missing"));
+        };
+        if !state.editable {
+            return Ok(Node::Opaque(Some(capture)));
+        }
+        if !is_word_namespace(namespace) {
+            self.mark_not_editable(capture, &format!("contains non-Word markup (<{local}>)"));
+            return Ok(Node::Opaque(Some(capture)));
+        }
+        match local {
+            "pPr" => Ok(Node::ParagraphProps(capture)),
+            "r" => {
+                let state = self.captures[capture].as_mut().expect("checked above");
+                if state.run_text.is_some() {
+                    return Err(invalid_package("nested w:r elements are invalid"));
+                }
+                state.run_text = Some(String::new());
+                Ok(Node::Run(capture))
+            }
+            "bookmarkStart"
+            | "bookmarkEnd"
+            | "proofErr"
+            | "lastRenderedPageBreak"
+            | "commentRangeStart"
+            | "commentRangeEnd" => Ok(Node::Opaque(Some(capture))),
+            other => {
+                self.mark_not_editable(capture, &unsupported_message(other));
+                Ok(Node::Opaque(Some(capture)))
+            }
+        }
+    }
+
+    fn empty_paragraph_child(&mut self, local: &str, namespace: Option<&str>, capture: usize) {
+        let Some(state) = self.captures[capture].as_ref() else {
+            return;
+        };
+        if !state.editable {
+            return;
+        }
+        if !is_word_namespace(namespace) {
+            self.mark_not_editable(capture, &format!("contains non-Word markup (<{local}>)"));
+            return;
+        }
+        match local {
+            "pPr"
+            | "bookmarkStart"
+            | "bookmarkEnd"
+            | "proofErr"
+            | "lastRenderedPageBreak"
+            | "commentRangeStart"
+            | "commentRangeEnd" => {}
+            "r" => {}
+            other => self.mark_not_editable(capture, &unsupported_message(other)),
+        }
+    }
+
+    fn start_run_child(
+        &mut self,
+        local: &str,
+        namespace: Option<&str>,
+        capture: usize,
+        start: usize,
+        end: usize,
+    ) -> Result<Node, DocxError> {
+        let Some(state) = self.captures[capture].as_ref() else {
+            return Err(invalid_package("run state is missing"));
+        };
+        if !state.editable {
+            return Ok(Node::Opaque(Some(capture)));
+        }
+        if !is_word_namespace(namespace) {
+            self.mark_not_editable(capture, &format!("contains non-Word markup (<{local}>)"));
+            return Ok(Node::Opaque(Some(capture)));
+        }
+        match local {
+            "rPr" => Ok(Node::RunProps(capture)),
+            "t" => {
+                if self.draft.is_some() {
+                    return Err(invalid_package("nested w:t elements are invalid"));
+                }
+                let text_start = self.captures[capture]
+                    .as_ref()
+                    .expect("checked above")
+                    .text
+                    .len();
+                self.draft = Some(TextDraft {
+                    capture,
+                    open_tag_start: start,
+                    open_tag_end: end,
+                    text_start,
+                    text: String::new(),
+                });
+                Ok(Node::Text(capture))
+            }
+            "lastRenderedPageBreak"
+            | "bookmarkStart"
+            | "bookmarkEnd"
+            | "proofErr"
+            | "commentReference"
+            | "annotationRef" => Ok(Node::Opaque(Some(capture))),
+            other => {
+                self.mark_not_editable(capture, &unsupported_message(other));
+                Ok(Node::Opaque(Some(capture)))
+            }
+        }
+    }
+
+    fn empty_run_child(&mut self, local: &str, namespace: Option<&str>, capture: usize) {
+        let Some(state) = self.captures[capture].as_ref() else {
+            return;
+        };
+        if !state.editable {
+            return;
+        }
+        if !is_word_namespace(namespace) {
+            self.mark_not_editable(capture, &format!("contains non-Word markup (<{local}>)"));
+            return;
+        }
+        match local {
+            "rPr"
+            | "t"
+            | "lastRenderedPageBreak"
+            | "bookmarkStart"
+            | "bookmarkEnd"
+            | "proofErr"
+            | "commentReference"
+            | "annotationRef" => {}
+            other => self.mark_not_editable(capture, &unsupported_message(other)),
+        }
+    }
+
+    fn finish_run(&mut self, capture: usize) -> Result<(), DocxError> {
+        let Some(state) = self.captures[capture].as_mut() else {
+            return Err(invalid_package("run state is missing"));
+        };
+        let Some(text) = state.run_text.take() else {
+            return Err(invalid_package("run text buffer is missing"));
+        };
+        if state.editable && !text.is_empty() {
+            state.runs.push(TextRun::new(text));
+        }
+        Ok(())
+    }
+
+    fn finish_text(&mut self, capture: usize, content_end: usize) -> Result<(), DocxError> {
+        let draft = self
+            .draft
+            .take()
+            .filter(|draft| draft.capture == capture)
+            .ok_or_else(|| invalid_package("text buffer is missing"))?;
+        let state = self
+            .captures
+            .get_mut(capture)
+            .and_then(Option::as_mut)
+            .ok_or_else(|| invalid_package("paragraph state is missing"))?;
+        if !state.editable {
+            return Ok(());
+        }
+        if content_end < draft.open_tag_end {
+            return Err(invalid_package("text-node mapping is not ordered"));
+        }
+        state.text.push_str(&draft.text);
+        if let Some(run_text) = state.run_text.as_mut() {
+            run_text.push_str(&draft.text);
+        }
+        state.slots.push(TextSlot {
+            open_tag_start: draft.open_tag_start,
+            open_tag_end: draft.open_tag_end,
+            content_end,
+            text_start: draft.text_start,
+            text: draft.text,
+        });
+        Ok(())
+    }
+
+    fn finish_paragraph(&mut self, capture: usize, end: usize) -> Result<(), DocxError> {
+        let state = self.captures[capture]
+            .take()
+            .ok_or_else(|| invalid_package("paragraph state is missing"))?;
+        if state.run_text.is_some() {
+            return Err(invalid_package("w:p closed while w:r was open"));
+        }
+        if self.draft.is_some() {
+            return Err(invalid_package("w:p closed while w:t was open"));
+        }
+        if !state.editable {
+            return Ok(());
+        }
+        let id = ParagraphId::from_import(self.import, self.templates.len());
+        let bounds = paragraph_bounds(&state.slots, state.text.len());
+        let paragraph = match &bounds {
+            Some(bounds) => Paragraph::from_runs_with_id_and_bounds(state.runs, id, bounds.clone()),
+            None => Paragraph::from_runs_with_id(state.runs, id),
+        };
+        self.document.push_paragraph(paragraph);
+        self.templates.push(ParagraphTemplate {
+            id,
+            start: state.start,
+            end,
+            self_closing: false,
+            qualified_name: state.qualified_name,
+            original_text: state.text,
+            original_bounds: bounds.unwrap_or_default(),
+            slots: state.slots,
+        });
+        Ok(())
+    }
+
+    fn mark_not_editable(&mut self, capture: usize, message: &str) {
+        let Some(state) = self.captures.get_mut(capture).and_then(Option::as_mut) else {
+            return;
+        };
+        if !state.editable {
+            return;
+        }
+        state.editable = false;
+        let ordinal = capture + 1;
+        self.warnings.push(FidelityWarning::new(format!(
+            "body paragraph {ordinal} {message}; it is preserved unchanged and is not editable"
+        )));
+    }
+
+    fn declare(
+        &mut self,
+        element: &BytesStart<'_>,
+    ) -> Result<(String, String, Option<String>), DocxError> {
+        let qualified_name = std::str::from_utf8(element.name().as_ref())
+            .map_err(xml_error_str)?
+            .to_owned();
+        let declarations = namespace_declarations(element)?;
+        self.scopes.push(declarations);
+        let (prefix, local) = qualified_name
+            .split_once(':')
+            .map_or(("", qualified_name.as_str()), |(prefix, local)| {
+                (prefix, local)
+            });
+        let namespace = resolve_namespace(prefix, &self.scopes).map(str::to_owned);
+        let local = local.to_owned();
+        Ok((qualified_name, local, namespace))
+    }
+}
+
+fn namespace_declarations(element: &BytesStart<'_>) -> Result<Vec<(String, String)>, DocxError> {
+    let mut declarations = Vec::new();
+    for attribute in element.attributes().with_checks(true) {
+        let attribute = attribute.map_err(xml_error_str)?;
+        let key = std::str::from_utf8(attribute.key.as_ref()).map_err(xml_error_str)?;
+        let prefix = if key == "xmlns" {
+            Some("")
+        } else {
+            key.strip_prefix("xmlns:")
+        };
+        if let Some(prefix) = prefix {
+            let value = attribute
+                .unescape_value()
+                .map_err(xml_error_str)?
+                .into_owned();
+            declarations.push((prefix.to_owned(), value));
+        }
+    }
+    Ok(declarations)
+}
+
+fn resolve_namespace<'b>(prefix: &str, scopes: &'b [Vec<(String, String)>]) -> Option<&'b str> {
+    for scope in scopes.iter().rev() {
+        for (declared_prefix, namespace) in scope.iter().rev() {
+            if declared_prefix == prefix {
+                return Some(namespace.as_str());
+            }
+        }
+    }
+    None
+}
+
+fn is_word_namespace(namespace: Option<&str>) -> bool {
+    matches!(
+        namespace,
+        Some(TRANSITIONAL_WORD_NAMESPACE | STRICT_WORD_NAMESPACE)
+    )
+}
+
+fn is_tracked_revision(local: &str) -> bool {
+    matches!(
+        local,
+        "ins"
+            | "del"
+            | "moveFrom"
+            | "moveTo"
+            | "delText"
+            | "pPrChange"
+            | "rPrChange"
+            | "sectPrChange"
+            | "tblPrChange"
+            | "trPrChange"
+            | "tcPrChange"
+            | "numberingChange"
+    )
+}
+
+fn unsupported_message(local: &str) -> String {
+    let category = match local {
+        "fldChar" | "fldSimple" | "instrText" => "a field",
+        "drawing" | "pict" | "object" => "a drawing or embedded object",
+        "hyperlink" => "a hyperlink",
+        "oMath" | "oMathPara" => "an equation",
+        "sdt" | "smartTag" | "customXml" => "structured document content",
+        "tab" | "br" | "cr" => "an inline tab or line break",
+        "sym" => "a symbol",
+        "footnoteReference" | "endnoteReference" => "a note reference",
+        _ => "unsupported markup",
+    };
+    format!("contains {category} (<w:{local}>)")
+}
+
+fn position<R>(reader: &Reader<R>) -> usize {
+    usize::try_from(reader.buffer_position()).unwrap_or(usize::MAX)
+}
+
+fn xml_error(error: quick_xml::Error) -> DocxError {
+    DocxError::InvalidXml {
+        part: PART.to_owned(),
+        reason: error.to_string(),
+    }
+}
+
+fn xml_error_str(error: impl std::fmt::Display) -> DocxError {
+    DocxError::InvalidXml {
+        part: PART.to_owned(),
+        reason: error.to_string(),
+    }
+}
+
+fn invalid_package(reason: impl Into<String>) -> DocxError {
+    DocxError::InvalidPackage {
+        part: PART.to_owned(),
+        reason: reason.into(),
+    }
+}

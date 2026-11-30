@@ -11,13 +11,14 @@ use quick_xml::{Reader, Writer};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::File;
-use std::io::{self, Cursor, Read, Seek, Write};
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::document::{Document, Paragraph, TextRun};
+use crate::document::Document;
+use crate::fidelity::{FaithfulSource, FidelityWarning, parse_faithful_document};
 
 const CONTENT_TYPES_PART: &str = "[Content_Types].xml";
 const ROOT_RELATIONSHIPS_PART: &str = "_rels/.rels";
@@ -27,21 +28,24 @@ const TRANSITIONAL_OFFICE_DOCUMENT_RELATIONSHIP: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
 const STRICT_OFFICE_DOCUMENT_RELATIONSHIP: &str =
     "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument";
-const TRANSITIONAL_WORD_NAMESPACE: &str =
+pub(crate) const TRANSITIONAL_WORD_NAMESPACE: &str =
     "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
-const STRICT_WORD_NAMESPACE: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+pub(crate) const STRICT_WORD_NAMESPACE: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
 const CONTENT_TYPES_MAX_BYTES: u64 = 1024 * 1024;
 const RELATIONSHIPS_MAX_BYTES: u64 = 1024 * 1024;
 const MAIN_DOCUMENT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
-/// An imported DOCX and the optional path it came from.
+/// An imported DOCX and the original package it came from.
 ///
-/// The document is a plain-text import. The only file-writing operation is
-/// [`ImportedDocx::write_as_new_docx`], which always creates a new file.
+/// The editable model contains ordinary body paragraphs. The original package
+/// bytes and the mapping from each editable paragraph back to the main document
+/// XML are retained so [`ImportedDocx::write_fidelity_copy`] can rewrite only
+/// changed text and copy everything else verbatim.
 #[derive(Debug, Clone)]
 pub struct ImportedDocx {
     document: Document,
     source_path: Option<PathBuf>,
+    faithful: FaithfulSource,
 }
 
 impl ImportedDocx {
@@ -63,6 +67,27 @@ impl ImportedDocx {
         self.source_path.as_deref()
     }
 
+    /// Replaces the editable model, for example with the result of [`Editor`].
+    ///
+    /// The model must keep the imported paragraph identities and order, which
+    /// [`ImportedDocx::write_fidelity_copy`] validates before writing. A
+    /// document rebuilt from scratch cannot be written back faithfully.
+    ///
+    /// [`Editor`]: crate::Editor
+    pub fn replace_document(&mut self, document: Document) {
+        self.document = document;
+    }
+
+    /// Returns regions that are preserved verbatim but cannot be edited.
+    ///
+    /// Tables and drawings are expected to be preserved; fields, tracked
+    /// revisions, equations, hyperlinks and other inline structures are listed
+    /// here so the caller can tell the user why those paragraphs are read-only.
+    #[must_use]
+    pub fn warnings(&self) -> &[FidelityWarning] {
+        self.faithful.warnings()
+    }
+
     /// Consumes the import and returns its model.
     #[must_use]
     pub fn into_document(self) -> Document {
@@ -71,10 +96,36 @@ impl ImportedDocx {
 
     /// Writes the current model as a newly created plain-text DOCX.
     ///
+    /// This ignores the original package entirely. Use
+    /// [`ImportedDocx::write_fidelity_copy`] to keep the original layout.
     /// An existing destination, including the import's source file, is never
     /// overwritten.
     pub fn write_as_new_docx(&self, destination: impl AsRef<Path>) -> Result<(), DocxError> {
         write_new_docx_file(&self.document, destination)
+    }
+
+    /// Writes a fidelity copy to a seekable writer.
+    ///
+    /// The original package's parts are copied verbatim except for text nodes
+    /// that changed in the editable model. Each paragraph must still be the
+    /// paragraph imported at that position. Changed text is split into
+    /// independent ranges, so untouched text between two edits keeps its run
+    /// formatting. Structural edits are rejected.
+    pub fn write_fidelity_copy<W: Write + Seek>(&self, writer: W) -> Result<(), DocxError> {
+        let main_xml = self.faithful.render_main_document(&self.document)?;
+        write_faithful_package(&self.faithful, &main_xml, writer)
+    }
+
+    /// Writes a fidelity copy without replacing an existing file.
+    ///
+    /// A temporary file is linked to the destination with create-new semantics,
+    /// so the source file can never be overwritten by this API.
+    pub fn write_fidelity_copy_file(&self, destination: impl AsRef<Path>) -> Result<(), DocxError> {
+        let destination = destination.as_ref();
+        let main_xml = self.faithful.render_main_document(&self.document)?;
+        write_atomically(destination, |file| {
+            write_faithful_package(&self.faithful, &main_xml, file)
+        })
     }
 }
 
@@ -95,6 +146,8 @@ pub enum DocxError {
     UnsupportedContentType(String),
     /// Flattening this WordprocessingML element would lose content or meaning.
     UnsupportedStructure(String),
+    /// The edited model cannot be written back by fidelity save-as.
+    UnsupportedFidelityEdit(String),
     /// Text cannot be represented safely in a WordprocessingML text run.
     InvalidText {
         paragraph: usize,
@@ -130,6 +183,9 @@ impl fmt::Display for DocxError {
                 formatter,
                 "element <{element}> cannot be converted to the plain-text model without losing content"
             ),
+            Self::UnsupportedFidelityEdit(reason) => {
+                write!(formatter, "fidelity save-as is not possible: {reason}")
+            }
             Self::InvalidText {
                 paragraph,
                 run,
@@ -169,34 +225,42 @@ impl From<io::Error> for DocxError {
     }
 }
 
-/// Imports a plain-text DOCX from any seekable reader.
+/// Imports a DOCX from any seekable reader.
 ///
-/// Only the content-types declaration, root relationships, and main document
-/// XML are opened. Media and other package parts remain compressed and are not
-/// read into memory.
-pub fn import_docx<R: Read + Seek>(reader: R) -> Result<ImportedDocx, DocxError> {
+/// The entire package is retained so it can be copied faithfully on save. Only
+/// the content-types declaration, root relationships and main document XML are
+/// parsed at import time; other parts stay compressed.
+pub fn import_docx<R: Read + Seek>(mut reader: R) -> Result<ImportedDocx, DocxError> {
+    let length = reader.seek(SeekFrom::End(0))?;
+    reader.seek(SeekFrom::Start(0))?;
+    let mut package = Vec::with_capacity(usize::try_from(length).unwrap_or(0));
+    reader.read_to_end(&mut package)?;
+    let (document, faithful) = read_package(package)?;
     Ok(ImportedDocx {
-        document: read_package(reader)?,
+        document,
         source_path: None,
+        faithful,
     })
 }
 
-/// Imports a plain-text DOCX from a file without opening it for writing.
+/// Imports a DOCX from a file without opening it for writing.
 pub fn import_docx_file(path: impl AsRef<Path>) -> Result<ImportedDocx, DocxError> {
     let path = path.as_ref();
-    let file = File::open(path)?;
+    let package = std::fs::read(path)?;
+    let (document, faithful) = read_package(package)?;
     Ok(ImportedDocx {
-        document: read_package(file)?,
+        document,
         source_path: Some(path.to_path_buf()),
+        faithful,
     })
 }
 
 /// Writes a new plain-text DOCX to a seekable writer.
 ///
 /// This serializer creates a new minimal package from the model. It is not a
-/// round-trip editor for an existing package, preserving neither formatting nor
-/// package-level parts. Unsupported imported structures are rejected during
-/// import before this function is reached.
+/// round-trip editor for an existing package and preserves neither formatting
+/// nor package-level parts. Use [`ImportedDocx::write_fidelity_copy`] when the
+/// original layout must be kept.
 pub fn write_new_docx<W: Write + Seek>(document: &Document, writer: W) -> Result<(), DocxError> {
     validate_text(document)?;
     let content_types = serialize_content_types()?;
@@ -231,6 +295,13 @@ pub fn write_new_docx_file(
     destination: impl AsRef<Path>,
 ) -> Result<(), DocxError> {
     let destination = destination.as_ref();
+    write_atomically(destination, |file| write_new_docx(document, file))
+}
+
+fn write_atomically<F>(destination: &Path, write: F) -> Result<(), DocxError>
+where
+    F: FnOnce(&mut File) -> Result<(), DocxError>,
+{
     destination
         .file_name()
         .ok_or_else(|| DocxError::InvalidDestination(destination.to_path_buf()))?;
@@ -243,7 +314,7 @@ pub fn write_new_docx_file(
     // removes only that file, so a failed create cannot trigger an unrelated
     // path cleanup race.
     let mut temporary = NamedTempFile::new_in(parent)?;
-    write_new_docx(document, temporary.as_file_mut())?;
+    write(temporary.as_file_mut())?;
     temporary.as_file_mut().sync_all()?;
     temporary.persist_noclobber(destination).map_err(|error| {
         if error.error.kind() == io::ErrorKind::AlreadyExists {
@@ -255,32 +326,92 @@ pub fn write_new_docx_file(
     Ok(())
 }
 
-fn read_package<R: Read + Seek>(reader: R) -> Result<Document, DocxError> {
-    let mut archive =
-        ZipArchive::new(reader).map_err(|error| DocxError::InvalidZip(error.to_string()))?;
-    let content_types_xml =
-        read_zip_part(&mut archive, CONTENT_TYPES_PART, CONTENT_TYPES_MAX_BYTES)?;
-    let relationships_xml = read_zip_part(
-        &mut archive,
-        ROOT_RELATIONSHIPS_PART,
-        RELATIONSHIPS_MAX_BYTES,
-    )?;
-
-    let content_types = parse_content_types(&content_types_xml)?;
-    let main_part_name = find_main_document_part(&relationships_xml)?;
-    let content_type = content_types
-        .content_type_for(&main_part_name)
-        .ok_or_else(|| DocxError::InvalidPackage {
-            part: CONTENT_TYPES_PART.to_owned(),
-            reason: format!("no content type is declared for {main_part_name}"),
-        })?;
-    if content_type != MAIN_DOCUMENT_CONTENT_TYPE {
-        return Err(DocxError::UnsupportedContentType(content_type.to_owned()));
+fn write_faithful_package<W: Write + Seek>(
+    source: &FaithfulSource,
+    main_xml: &[u8],
+    writer: W,
+) -> Result<(), DocxError> {
+    let main_unchanged = main_xml == source.main_xml.as_slice();
+    let mut archive = ZipArchive::new(Cursor::new(source.package.as_slice()))
+        .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
+    let mut zip = ZipWriter::new(writer);
+    for index in 0..archive.len() {
+        let file = archive
+            .by_index_raw(index)
+            .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
+        let name = file.name().to_owned();
+        if !main_unchanged && name == source.main_part_name {
+            let method = file.compression();
+            let modified = file.last_modified();
+            let mode = file.unix_mode().unwrap_or(0o644);
+            drop(file);
+            let mut options = SimpleFileOptions::default()
+                .compression_method(method)
+                .unix_permissions(mode);
+            if let Some(modified) = modified {
+                options = options.last_modified_time(modified);
+            }
+            zip.start_file(name, options)
+                .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
+            if source.main_bom {
+                zip.write_all(&[0xEF, 0xBB, 0xBF])?;
+            }
+            zip.write_all(main_xml)?;
+        } else {
+            zip.raw_copy_file(file)
+                .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
+        }
     }
+    zip.finish()
+        .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
+    Ok(())
+}
 
-    let archive_name = main_part_name.strip_prefix('/').unwrap_or(&main_part_name);
-    let main_document_xml = read_zip_part(&mut archive, archive_name, MAIN_DOCUMENT_MAX_BYTES)?;
-    parse_main_document(&main_document_xml)
+fn read_package(package: Vec<u8>) -> Result<(Document, FaithfulSource), DocxError> {
+    let (main_part_name, main_document_xml, main_bom, parse) = {
+        let mut archive = ZipArchive::new(Cursor::new(package.as_slice()))
+            .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
+        let content_types_xml =
+            read_zip_part(&mut archive, CONTENT_TYPES_PART, CONTENT_TYPES_MAX_BYTES)?;
+        let relationships_xml = read_zip_part(
+            &mut archive,
+            ROOT_RELATIONSHIPS_PART,
+            RELATIONSHIPS_MAX_BYTES,
+        )?;
+
+        let content_types = parse_content_types(&content_types_xml)?;
+        let main_part_name = find_main_document_part(&relationships_xml)?;
+        let content_type = content_types
+            .content_type_for(&main_part_name)
+            .ok_or_else(|| DocxError::InvalidPackage {
+                part: CONTENT_TYPES_PART.to_owned(),
+                reason: format!("no content type is declared for {main_part_name}"),
+            })?;
+        if content_type != MAIN_DOCUMENT_CONTENT_TYPE {
+            return Err(DocxError::UnsupportedContentType(content_type.to_owned()));
+        }
+
+        let archive_name = main_part_name.strip_prefix('/').unwrap_or(&main_part_name);
+        let mut main_document_xml =
+            read_zip_part(&mut archive, archive_name, MAIN_DOCUMENT_MAX_BYTES)?;
+        // quick-xml may skip a UTF-8 BOM without counting it in buffer positions,
+        // so strip it here and restore it when the changed part is written.
+        let main_bom = main_document_xml.starts_with(&[0xEF, 0xBB, 0xBF]);
+        if main_bom {
+            main_document_xml.drain(..3);
+        }
+        let parse = parse_faithful_document(&main_document_xml)?;
+        (archive_name.to_owned(), main_document_xml, main_bom, parse)
+    };
+    let faithful = FaithfulSource {
+        package,
+        main_part_name,
+        main_xml: main_document_xml,
+        main_bom,
+        paragraphs: parse.paragraphs,
+        warnings: parse.warnings,
+    };
+    Ok((parse.document, faithful))
 }
 
 fn read_zip_part<R: Read + Seek>(
@@ -590,366 +721,6 @@ fn validate_relationships_xml(xml: &[u8]) -> Result<(), DocxError> {
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ElementContext {
-    Document,
-    Body,
-    Paragraph,
-    ParagraphProperties,
-    Run,
-    RunProperties,
-    Text,
-    SectionProperties,
-    Ignored,
-}
-
-#[derive(Debug)]
-struct MainDocumentParser {
-    contexts: Vec<ElementContext>,
-    namespaces: Vec<Vec<(String, String)>>,
-    paragraph_runs: Option<Vec<TextRun>>,
-    run_text: Option<String>,
-    text_buffer: Option<String>,
-    body_count: usize,
-    body_closed: bool,
-    document_closed: bool,
-}
-
-impl MainDocumentParser {
-    fn new() -> Self {
-        Self {
-            contexts: Vec::new(),
-            namespaces: Vec::new(),
-            paragraph_runs: None,
-            run_text: None,
-            text_buffer: None,
-            body_count: 0,
-            body_closed: false,
-            document_closed: false,
-        }
-    }
-}
-
-fn parse_main_document(xml: &[u8]) -> Result<Document, DocxError> {
-    let part = "word/document.xml";
-    let mut reader = Reader::from_reader(Cursor::new(xml));
-    let mut buffer = Vec::new();
-    let mut parser = MainDocumentParser::new();
-    let mut document = Document::new();
-    let mut root_seen = false;
-
-    loop {
-        match reader
-            .read_event_into(&mut buffer)
-            .map_err(|error| xml_error(part, error))?
-        {
-            Event::Start(element) => {
-                let context = begin_element(&element, &mut parser, root_seen)?;
-                parser.contexts.push(context);
-                if matches!(context, ElementContext::Document) {
-                    root_seen = true;
-                }
-            }
-            Event::Empty(element) => {
-                // An empty element never becomes the parent of a later event.
-                // Keep only the namespace scope long enough to resolve it.
-                let context = begin_element(&element, &mut parser, root_seen)?;
-                if matches!(context, ElementContext::Document) {
-                    root_seen = true;
-                }
-                finish_element(context, &mut parser, &mut document)?;
-                pop_namespaces(&mut parser);
-            }
-            Event::End(_) => {
-                let context = parser
-                    .contexts
-                    .pop()
-                    .ok_or_else(|| invalid_package(part, "unexpected closing element"))?;
-                finish_element(context, &mut parser, &mut document)?;
-                pop_namespaces(&mut parser);
-            }
-            Event::Text(text) => {
-                let decoded = decode_text(&text, part)?;
-                match parser.contexts.last().copied() {
-                    Some(ElementContext::Text) => {
-                        parser
-                            .text_buffer
-                            .as_mut()
-                            .ok_or_else(|| invalid_package(part, "text buffer is missing"))?
-                            .push_str(&decoded);
-                    }
-                    _ if decoded.chars().all(char::is_whitespace) => {}
-                    _ => {
-                        return Err(invalid_package(
-                            part,
-                            "non-whitespace text appears outside a w:t element",
-                        ));
-                    }
-                }
-            }
-            Event::CData(cdata) => {
-                let decoded = cdata.decode().map_err(|error| DocxError::InvalidXml {
-                    part: part.to_owned(),
-                    reason: error.to_string(),
-                })?;
-                match parser.contexts.last().copied() {
-                    Some(ElementContext::Text) => {
-                        parser
-                            .text_buffer
-                            .as_mut()
-                            .ok_or_else(|| invalid_package(part, "text buffer is missing"))?
-                            .push_str(decoded.as_ref());
-                    }
-                    _ if decoded.chars().all(char::is_whitespace) => {}
-                    _ => {
-                        return Err(invalid_package(part, "CDATA appears outside a w:t element"));
-                    }
-                }
-            }
-            Event::DocType(_) => {
-                return Err(invalid_package(
-                    part,
-                    "DOCTYPE declarations are not allowed",
-                ));
-            }
-            Event::PI(_) => {
-                return Err(invalid_package(
-                    part,
-                    "processing instructions are not allowed",
-                ));
-            }
-            Event::Decl(_) | Event::Comment(_) => {}
-            Event::Eof => break,
-        }
-        buffer.clear();
-    }
-
-    if !parser.contexts.is_empty() {
-        return Err(invalid_package(part, "the document XML is incomplete"));
-    }
-    if !root_seen || !parser.document_closed {
-        return Err(invalid_package(
-            part,
-            "the w:document root is missing or incomplete",
-        ));
-    }
-    if parser.body_count != 1 || !parser.body_closed {
-        return Err(invalid_package(
-            part,
-            "exactly one complete w:body is required",
-        ));
-    }
-    Ok(document)
-}
-
-fn begin_element(
-    element: &BytesStart<'_>,
-    parser: &mut MainDocumentParser,
-    root_seen: bool,
-) -> Result<ElementContext, DocxError> {
-    let part = "word/document.xml";
-    let qualified_name = element.name();
-    let (prefix, local_name) = split_qualified_name(qualified_name.as_ref())?;
-    let declarations = namespace_declarations(element, part)?;
-    parser.namespaces.push(declarations);
-    let namespace = resolve_namespace(prefix, &parser.namespaces);
-    let parent = parser.contexts.last().copied();
-
-    let context = match parent {
-        None => {
-            if root_seen || local_name != "document" || !is_word_namespace(namespace) {
-                return Err(invalid_package(
-                    part,
-                    "the root must be w:document in the WordprocessingML namespace",
-                ));
-            }
-            ElementContext::Document
-        }
-        Some(ElementContext::Document) => {
-            if local_name != "body" || !is_word_namespace(namespace) {
-                return Err(invalid_package(part, "w:document must contain w:body"));
-            }
-            parser.body_count += 1;
-            if parser.body_count != 1 {
-                return Err(invalid_package(part, "w:body must appear exactly once"));
-            }
-            ElementContext::Body
-        }
-        Some(ElementContext::Body) => match local_name {
-            "p" if is_word_namespace(namespace) => {
-                if parser.paragraph_runs.is_some() {
-                    return Err(invalid_package(part, "nested w:p elements are invalid"));
-                }
-                parser.paragraph_runs = Some(Vec::new());
-                ElementContext::Paragraph
-            }
-            "sectPr" if is_word_namespace(namespace) => ElementContext::SectionProperties,
-            "bookmarkStart" | "bookmarkEnd" | "proofErr" if is_word_namespace(namespace) => {
-                ElementContext::Ignored
-            }
-            other => return Err(unsupported_word_element(other, namespace)),
-        },
-        Some(ElementContext::Paragraph) => match local_name {
-            "pPr" if is_word_namespace(namespace) => ElementContext::ParagraphProperties,
-            "r" if is_word_namespace(namespace) => {
-                if parser.run_text.is_some() {
-                    return Err(invalid_package(part, "nested w:r elements are invalid"));
-                }
-                parser.run_text = Some(String::new());
-                ElementContext::Run
-            }
-            "bookmarkStart" | "bookmarkEnd" | "proofErr" if is_word_namespace(namespace) => {
-                ElementContext::Ignored
-            }
-            other => return Err(unsupported_word_element(other, namespace)),
-        },
-        Some(ElementContext::ParagraphProperties)
-        | Some(ElementContext::RunProperties)
-        | Some(ElementContext::SectionProperties)
-        | Some(ElementContext::Ignored) => ElementContext::Ignored,
-        Some(ElementContext::Run) => match local_name {
-            "rPr" if is_word_namespace(namespace) => ElementContext::RunProperties,
-            "t" if is_word_namespace(namespace) => {
-                if parser.text_buffer.is_some() {
-                    return Err(invalid_package(part, "nested w:t elements are invalid"));
-                }
-                parser.text_buffer = Some(String::new());
-                ElementContext::Text
-            }
-            "lastRenderedPageBreak" | "bookmarkStart" | "bookmarkEnd" | "proofErr"
-                if is_word_namespace(namespace) =>
-            {
-                ElementContext::Ignored
-            }
-            other => return Err(unsupported_word_element(other, namespace)),
-        },
-        Some(ElementContext::Text) => {
-            return Err(unsupported_word_element(local_name, namespace));
-        }
-    };
-    Ok(context)
-}
-
-fn finish_element(
-    context: ElementContext,
-    parser: &mut MainDocumentParser,
-    document: &mut Document,
-) -> Result<(), DocxError> {
-    let part = "word/document.xml";
-    match context {
-        ElementContext::Text => {
-            let text = parser
-                .text_buffer
-                .take()
-                .ok_or_else(|| invalid_package(part, "text buffer is missing"))?;
-            parser
-                .run_text
-                .as_mut()
-                .ok_or_else(|| invalid_package(part, "w:t appears outside w:r"))?
-                .push_str(&text);
-        }
-        ElementContext::Run => {
-            let run_text = parser
-                .run_text
-                .take()
-                .ok_or_else(|| invalid_package(part, "run text buffer is missing"))?;
-            parser
-                .paragraph_runs
-                .as_mut()
-                .ok_or_else(|| invalid_package(part, "w:r appears outside w:p"))?
-                .push(TextRun::new(run_text));
-        }
-        ElementContext::Paragraph => {
-            if parser.run_text.is_some() {
-                return Err(invalid_package(part, "w:p closed while w:r was open"));
-            }
-            let runs = parser
-                .paragraph_runs
-                .take()
-                .ok_or_else(|| invalid_package(part, "paragraph state is missing"))?;
-            document.push_paragraph(Paragraph::from_runs(runs));
-        }
-        ElementContext::Body => {
-            parser.body_closed = true;
-        }
-        ElementContext::Document => {
-            parser.document_closed = true;
-        }
-        ElementContext::ParagraphProperties
-        | ElementContext::RunProperties
-        | ElementContext::SectionProperties
-        | ElementContext::Ignored => {}
-    }
-    Ok(())
-}
-
-fn pop_namespaces(parser: &mut MainDocumentParser) {
-    parser.namespaces.pop();
-}
-
-fn namespace_declarations(
-    element: &BytesStart<'_>,
-    part: &str,
-) -> Result<Vec<(String, String)>, DocxError> {
-    let mut declarations = Vec::new();
-    for attribute in element.attributes().with_checks(true) {
-        let attribute = attribute.map_err(|error| DocxError::InvalidXml {
-            part: part.to_owned(),
-            reason: error.to_string(),
-        })?;
-        let key =
-            std::str::from_utf8(attribute.key.as_ref()).map_err(|error| DocxError::InvalidXml {
-                part: part.to_owned(),
-                reason: error.to_string(),
-            })?;
-        let prefix = if key == "xmlns" {
-            Some("")
-        } else {
-            key.strip_prefix("xmlns:")
-        };
-        if let Some(prefix) = prefix {
-            let value = attribute
-                .unescape_value()
-                .map_err(|error| DocxError::InvalidXml {
-                    part: part.to_owned(),
-                    reason: error.to_string(),
-                })?
-                .into_owned();
-            declarations.push((prefix.to_owned(), value));
-        }
-    }
-    Ok(declarations)
-}
-
-fn resolve_namespace<'a>(prefix: &str, scopes: &'a [Vec<(String, String)>]) -> Option<&'a str> {
-    for scope in scopes.iter().rev() {
-        for (declared_prefix, namespace) in scope.iter().rev() {
-            if declared_prefix == prefix {
-                return Some(namespace.as_str());
-            }
-        }
-    }
-    None
-}
-
-fn is_word_namespace(namespace: Option<&str>) -> bool {
-    matches!(
-        namespace,
-        Some(TRANSITIONAL_WORD_NAMESPACE | STRICT_WORD_NAMESPACE)
-    )
-}
-
-fn unsupported_word_element(local_name: &str, namespace: Option<&str>) -> DocxError {
-    if is_word_namespace(namespace) {
-        DocxError::UnsupportedStructure(format!("w:{local_name}"))
-    } else {
-        DocxError::UnsupportedStructure(format!(
-            "{{{}}} {local_name}",
-            namespace.unwrap_or("(no namespace)")
-        ))
-    }
-}
-
 fn serialize_content_types() -> Result<Vec<u8>, DocxError> {
     let mut writer = Writer::new(Cursor::new(Vec::new()));
     write_declaration(&mut writer)?;
@@ -1094,7 +865,7 @@ fn write_zip_part<W: Write + Seek>(
     Ok(())
 }
 
-fn validate_text(document: &Document) -> Result<(), DocxError> {
+pub(crate) fn validate_text(document: &Document) -> Result<(), DocxError> {
     for (paragraph_index, paragraph) in document.paragraphs().iter().enumerate() {
         for (run_index, run) in paragraph.runs().iter().enumerate() {
             for character in run.text().chars() {

@@ -34,7 +34,7 @@ use std::fmt;
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{Document, Paragraph, TextRun};
+use crate::{Document, Paragraph, ParagraphId, TextRun};
 
 /// Default maximum logical UTF-8 payload bytes retained for undo and redo.
 pub const DEFAULT_HISTORY_BUDGET_BYTES: usize = 8 * 1024 * 1024;
@@ -354,6 +354,44 @@ impl Editor {
             return Ok(EditOutcome::unchanged(range));
         }
 
+        let single_paragraph = range.start.paragraph == range.end.paragraph
+            && !self.document.paragraphs().is_empty()
+            && !normalized.contains('\n');
+        let slot_change = if single_paragraph {
+            let index = range.start.paragraph;
+            let before_len = paragraph_text(&self.document.paragraphs()[index]).len();
+            let before = self.document.paragraphs()[index]
+                .slot_bounds()
+                .map(<[usize]>::to_vec);
+            let after = before.as_ref().and_then(|bounds| {
+                if bounds.last().copied() != Some(before_len) {
+                    return None;
+                }
+                let mut updated = bounds.clone();
+                apply_slot_bounds(
+                    &mut updated,
+                    start_byte,
+                    end_byte - start_byte,
+                    normalized.len(),
+                )
+                .then_some(updated)
+            });
+            self.document.paragraphs_mut()[index].set_slot_bounds(after.clone());
+            SlotChange::Replace {
+                paragraph: index,
+                before,
+                after,
+            }
+        } else {
+            let before = self
+                .document
+                .paragraphs()
+                .iter()
+                .map(|paragraph| paragraph.slot_bounds().map(<[usize]>::to_vec))
+                .collect::<Vec<_>>();
+            SlotChange::Structural { before }
+        };
+
         let mut commands = Vec::new();
         if self.document.paragraphs().is_empty() {
             self.document.push_empty_paragraph();
@@ -380,8 +418,14 @@ impl Editor {
         );
         let caret = self.insert_lines(range.start.paragraph, start_run, &normalized, &mut commands);
 
+        if matches!(&slot_change, SlotChange::Structural { .. }) {
+            for paragraph in self.document.paragraphs_mut() {
+                paragraph.set_slot_bounds(None);
+            }
+        }
+
         let selection = TextRange::caret(caret);
-        let transaction = HistoryTransaction::new(range, selection, commands);
+        let transaction = HistoryTransaction::new(range, selection, commands, slot_change);
         self.record_transaction(transaction);
         Ok(EditOutcome::changed_with_selection(selection))
     }
@@ -418,6 +462,7 @@ impl Editor {
     pub fn undo(&mut self) -> Option<EditOutcome> {
         let transaction = self.undo.pop_back()?;
         self.apply_reverse(&transaction.commands);
+        self.apply_slot_change_reverse(&transaction.slot_change);
         let outcome = EditOutcome::changed_with_selection(transaction.before);
         self.redo.push_back(transaction);
         Some(outcome)
@@ -428,6 +473,7 @@ impl Editor {
     pub fn redo(&mut self) -> Option<EditOutcome> {
         let transaction = self.redo.pop_back()?;
         self.apply_forward(&transaction.commands);
+        self.apply_slot_change_forward(&transaction.slot_change);
         let outcome = EditOutcome::changed_with_selection(transaction.after);
         self.undo.push_back(transaction);
         Some(outcome)
@@ -650,6 +696,7 @@ impl Editor {
 
     fn join_next(&mut self, paragraph: usize, commands: &mut Vec<PatchCommand>) {
         let split_at_run = self.document.paragraphs()[paragraph].runs().len();
+        let right_id = self.document.paragraphs()[paragraph + 1].id();
         let tail = std::mem::take(self.document.paragraphs_mut()[paragraph + 1].runs_mut());
         self.document.paragraphs_mut()[paragraph]
             .runs_mut()
@@ -658,6 +705,7 @@ impl Editor {
         commands.push(PatchCommand::JoinParagraphs {
             paragraph,
             split_at_run,
+            right_id,
         });
     }
 
@@ -673,6 +721,9 @@ impl Editor {
             .history_logical_bytes
             .saturating_add(transaction.logical_bytes);
         self.undo.push_back(transaction);
+        // Evicting an undo transaction only discards its ability to be undone.
+        // Paragraph slot bounds already reflect every applied edit, so the
+        // saved copy stays correct without retaining per-edit text.
         while (self.history_budget_bytes == 0
             || self.history_logical_bytes > self.history_budget_bytes
             || self.undo.len() > self.max_history_transactions)
@@ -694,6 +745,42 @@ impl Editor {
     fn apply_reverse(&mut self, commands: &[PatchCommand]) {
         for command in commands.iter().rev() {
             self.revert_command(command);
+        }
+    }
+
+    fn apply_slot_change_forward(&mut self, change: &SlotChange) {
+        match change {
+            SlotChange::Replace {
+                paragraph, after, ..
+            } => {
+                if let Some(paragraph) = self.document.paragraphs_mut().get_mut(*paragraph) {
+                    paragraph.set_slot_bounds(after.clone());
+                }
+            }
+            SlotChange::Structural { .. } => {
+                for paragraph in self.document.paragraphs_mut() {
+                    paragraph.set_slot_bounds(None);
+                }
+            }
+        }
+    }
+
+    fn apply_slot_change_reverse(&mut self, change: &SlotChange) {
+        match change {
+            SlotChange::Replace {
+                paragraph, before, ..
+            } => {
+                if let Some(paragraph) = self.document.paragraphs_mut().get_mut(*paragraph) {
+                    paragraph.set_slot_bounds(before.clone());
+                }
+            }
+            SlotChange::Structural { before } => {
+                for (index, paragraph) in self.document.paragraphs_mut().iter_mut().enumerate() {
+                    if let Some(bounds) = before.get(index) {
+                        paragraph.set_slot_bounds(bounds.clone());
+                    }
+                }
+            }
         }
     }
 
@@ -737,6 +824,7 @@ impl Editor {
             PatchCommand::JoinParagraphs {
                 paragraph,
                 split_at_run: _,
+                right_id: _,
             } => {
                 self.join_next(*paragraph, &mut Vec::new());
             }
@@ -781,20 +869,27 @@ impl Editor {
             PatchCommand::JoinParagraphs {
                 paragraph,
                 split_at_run,
+                right_id,
             } => {
-                self.split_paragraph_untracked(*paragraph, *split_at_run);
+                self.split_paragraph_untracked(*paragraph, *split_at_run, *right_id);
             }
         }
     }
 
-    fn split_paragraph_untracked(&mut self, paragraph: usize, run: usize) {
+    fn split_paragraph_untracked(
+        &mut self,
+        paragraph: usize,
+        run: usize,
+        right_id: Option<ParagraphId>,
+    ) {
         let tail = self.document.paragraphs_mut()[paragraph]
             .runs_mut()
             .drain(run..)
             .collect::<Vec<_>>();
-        self.document
-            .paragraphs_mut()
-            .insert(paragraph + 1, Paragraph::from_runs(tail));
+        self.document.paragraphs_mut().insert(
+            paragraph + 1,
+            Paragraph::from_runs_with_optional_id(tail, right_id),
+        );
     }
 
     fn join_next_untracked(&mut self, paragraph: usize) {
@@ -812,10 +907,16 @@ struct HistoryTransaction {
     before: TextRange,
     after: TextRange,
     logical_bytes: usize,
+    slot_change: SlotChange,
 }
 
 impl HistoryTransaction {
-    fn new(before: TextRange, after: TextRange, commands: Vec<PatchCommand>) -> Self {
+    fn new(
+        before: TextRange,
+        after: TextRange,
+        commands: Vec<PatchCommand>,
+        slot_change: SlotChange,
+    ) -> Self {
         let logical_bytes = commands.iter().fold(0usize, |total, command| {
             total.saturating_add(command.logical_bytes())
         });
@@ -824,8 +925,26 @@ impl HistoryTransaction {
             before,
             after,
             logical_bytes,
+            slot_change,
         }
     }
+}
+
+/// Per-paragraph slot-boundary state changes made by one edit.
+///
+/// Undo restores the `before` snapshot and redo restores the `after` snapshot;
+/// each snapshot is proportional to the number of original text nodes, not to
+/// the paragraph length, so history stays small regardless of edit count.
+#[derive(Debug, Clone)]
+enum SlotChange {
+    Replace {
+        paragraph: usize,
+        before: Option<Vec<usize>>,
+        after: Option<Vec<usize>>,
+    },
+    Structural {
+        before: Vec<Option<Vec<usize>>>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -851,6 +970,7 @@ enum PatchCommand {
     JoinParagraphs {
         paragraph: usize,
         split_at_run: usize,
+        right_id: Option<ParagraphId>,
     },
 }
 
@@ -962,6 +1082,82 @@ fn grapheme_offset_at_or_after(text: &str, byte_boundary: usize) -> usize {
         grapheme_index += 1;
     }
     grapheme_index
+}
+
+/// Updates original-text-node byte boundaries after replacing the paragraph
+/// range `[start, start + removed_len)` with `inserted_len` bytes.
+///
+/// Every inserted byte is charged to the slot that contains `start`; slots that
+/// the range covered are emptied and the final slot keeps its suffix, matching
+/// how the faithful writer distributes text across the original text nodes.
+/// Returns `false` without modifying `bounds` when the range is inconsistent.
+fn apply_slot_bounds(
+    bounds: &mut [usize],
+    start: usize,
+    removed_len: usize,
+    inserted_len: usize,
+) -> bool {
+    if bounds.len() < 2 || bounds[0] != 0 || bounds.windows(2).any(|pair| pair[0] > pair[1]) {
+        return false;
+    }
+    let total = bounds[bounds.len() - 1];
+    let Some(end) = start.checked_add(removed_len) else {
+        return false;
+    };
+    let Some(inserted_end) = start.checked_add(inserted_len) else {
+        return false;
+    };
+    if start > end || end > total {
+        return false;
+    }
+
+    let start_slot = slot_index_at(bounds, start);
+    let end_slot = slot_index_at(bounds, end);
+    let delta = inserted_len as isize - removed_len as isize;
+    let mut updated = bounds.to_vec();
+    if start_slot == end_slot {
+        for index in (start_slot + 1)..updated.len() {
+            let Some(value) = (bounds[index] as isize).checked_add(delta) else {
+                return false;
+            };
+            if value < 0 {
+                return false;
+            }
+            updated[index] = value as usize;
+        }
+    } else {
+        for value in updated.iter_mut().take(end_slot + 1).skip(start_slot + 1) {
+            *value = inserted_end;
+        }
+        for index in (end_slot + 1)..updated.len() {
+            let Some(value) = (bounds[index] as isize).checked_add(delta) else {
+                return false;
+            };
+            if value < 0 {
+                return false;
+            }
+            updated[index] = value as usize;
+        }
+    }
+    if updated.windows(2).any(|pair| pair[0] > pair[1]) {
+        return false;
+    }
+    bounds.copy_from_slice(&updated);
+    true
+}
+
+fn slot_index_at(bounds: &[usize], offset: usize) -> usize {
+    let slots = bounds.len() - 1;
+    for index in 0..slots {
+        let end = bounds[index + 1];
+        if offset < end {
+            return index;
+        }
+        if offset == end && index + 1 == slots {
+            return index;
+        }
+    }
+    slots - 1
 }
 
 #[cfg(test)]
