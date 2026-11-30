@@ -69,11 +69,14 @@ Coverage map:
    same `CompressionMethod` per entry, and the main part must really have been
    rewritten in that run.
 5. `import_snapshots_package_bytes_before_the_file_changes_on_disk` — imports
-   from a file, overwrites that file with a different package, then saves. The
-   copy must reflect the originally imported bytes (and no `REPLACED ON DISK`
-   text), every non-main part must still match the original hashes, writing onto
-   the import path is refused with `TargetExists`, and the file on disk is left
-   with its new content.
+   from a file, overwrites that file with a different package, then saves to a
+   second path. The copy must reflect the originally imported bytes (and no
+   `REPLACED ON DISK` text), every non-main part must still match the original
+   hashes, and the source file on disk keeps its new content. The earlier
+   "refuse to write onto the import path" rule was superseded by workflow H
+   (see [H-docx-write-strategy.md](H-docx-write-strategy.md)): writing onto the
+   import path is now allowed and replaces it atomically from the in-memory
+   snapshot.
 6. `import_error_cases_report_specific_variants_and_create_no_output` — not a
    ZIP (`InvalidZip`), truncated ZIP (`InvalidZip`), no officeDocument
    relationship (`MissingMainDocumentRelationship`), two officeDocument
