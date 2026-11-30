@@ -14,11 +14,12 @@ repository.workspace = true
 quick-xml = "0.37.2"
 # Apache-2.0; computes the text-node ranges that changed inside edited paragraphs.
 similar = "3.2.1"
-tempfile = "3.20.0"
 zip = { version = "2.2.2", default-features = false, features = ["deflate"] }
 unicode-segmentation = "1.12.0"
 
 [dev-dependencies]
+# MIT OR Apache-2.0; temporary directories for the file-level write tests.
+tempfile = "3.20.0"
 # MIT OR Apache-2.0; used only by acceptance tests to compare part hashes.
 sha2 = "0.10.9"
 # MIT OR Apache-2.0; strict XML well-formedness validation, independent of the

@@ -8,12 +8,14 @@
 
 use quick_xml::events::{BytesDecl, BytesStart, BytesText, Event};
 use quick_xml::{Reader, Writer};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fs::File;
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use tempfile::NamedTempFile;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -34,6 +36,19 @@ pub(crate) const STRICT_WORD_NAMESPACE: &str = "http://purl.oclc.org/ooxml/wordp
 const CONTENT_TYPES_MAX_BYTES: u64 = 1024 * 1024;
 const RELATIONSHIPS_MAX_BYTES: u64 = 1024 * 1024;
 const MAIN_DOCUMENT_MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// How often a unique temporary file name is tried before giving up.
+const TEMPORARY_FILE_ATTEMPTS: u32 = 64;
+
+/// Distinguishes temporary files created by this process. It is combined with
+/// the process id and wall-clock nanoseconds, and every file is created with
+/// create-new semantics, so neither a second process nor a leftover file can
+/// share a name.
+static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);
+/// Serializes the replace step inside one process. The step is only a few
+/// renames long; it is locked so two writers in the same process cannot
+/// interleave the backup dance over the same destination. Writers in different
+/// processes are not coordinated, and the last one to finish wins.
+static REPLACE_LOCK: Mutex<()> = Mutex::new(());
 
 /// An imported DOCX and the original package it came from.
 ///
@@ -41,6 +56,10 @@ const MAIN_DOCUMENT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// bytes and the mapping from each editable paragraph back to the main document
 /// XML are retained so [`ImportedDocx::write_fidelity_copy`] can rewrite only
 /// changed text and copy everything else verbatim.
+///
+/// The package is a snapshot held in memory, so a fidelity copy can be written
+/// over the path the document was imported from without reading the file again.
+/// See [`ImportedDocx::write_fidelity_copy_file`] for the file strategy.
 #[derive(Debug, Clone)]
 pub struct ImportedDocx {
     document: Document,
@@ -98,8 +117,8 @@ impl ImportedDocx {
     ///
     /// This ignores the original package entirely. Use
     /// [`ImportedDocx::write_fidelity_copy`] to keep the original layout.
-    /// An existing destination, including the import's source file, is never
-    /// overwritten.
+    /// The destination is replaced atomically, so passing the import's source
+    /// file replaces it with the plain-text package.
     pub fn write_as_new_docx(&self, destination: impl AsRef<Path>) -> Result<(), DocxError> {
         write_new_docx_file(&self.document, destination)
     }
@@ -116,14 +135,24 @@ impl ImportedDocx {
         write_faithful_package(&self.faithful, &main_xml, writer)
     }
 
-    /// Writes a fidelity copy without replacing an existing file.
+    /// Writes a fidelity copy to `destination`, replacing it atomically.
     ///
-    /// A temporary file is linked to the destination with create-new semantics,
-    /// so the source file can never be overwritten by this API.
+    /// `destination` may be the path this document was imported from: the copy
+    /// is rendered from the in-memory package snapshot, written to a temporary
+    /// file in the same directory, verified, and only then moved over the
+    /// destination. Any failure removes the temporary file and keeps the
+    /// previous destination bytes.
+    ///
+    /// The copy contains exactly the source package's parts, so content-type
+    /// declarations, relationship parts and every non-main part stay
+    /// byte-identical. XML digital signatures are copied but not repaired: any
+    /// rewrite invalidates them, which is reported by
+    /// [`ImportedDocx::warnings`].
     pub fn write_fidelity_copy_file(&self, destination: impl AsRef<Path>) -> Result<(), DocxError> {
-        let destination = destination.as_ref();
+        // Rendering validates the edit before a temporary file is created, so a
+        // rejected structural edit never touches the filesystem.
         let main_xml = self.faithful.render_main_document(&self.document)?;
-        write_atomically(destination, |file| {
+        write_atomic(destination.as_ref(), |file| {
             write_faithful_package(&self.faithful, &main_xml, file)
         })
     }
@@ -155,9 +184,15 @@ pub enum DocxError {
         reason: String,
     },
     /// A new-file operation refused to replace an existing path.
+    ///
+    /// Kept for source compatibility with earlier releases. The writers in this
+    /// crate now replace an existing destination atomically, so no current code
+    /// path produces this variant.
     TargetExists(PathBuf),
-    /// A destination has no usable file name.
+    /// A destination has no usable file name, or names an existing directory.
     InvalidDestination(PathBuf),
+    /// The destination's parent directory does not exist.
+    MissingParentDirectory(PathBuf),
 }
 
 impl fmt::Display for DocxError {
@@ -202,7 +237,14 @@ impl fmt::Display for DocxError {
             Self::InvalidDestination(path) => {
                 write!(
                     formatter,
-                    "destination has no file name: {}",
+                    "destination is not a usable file path: {}",
+                    path.display()
+                )
+            }
+            Self::MissingParentDirectory(path) => {
+                write!(
+                    formatter,
+                    "destination directory does not exist: {}",
                     path.display()
                 )
             }
@@ -285,45 +327,266 @@ pub fn write_new_docx<W: Write + Seek>(document: &Document, writer: W) -> Result
     Ok(())
 }
 
-/// Atomically writes a new plain-text DOCX without replacing an existing file.
+/// Writes a new plain-text DOCX to `destination`, replacing it atomically.
 ///
-/// A temporary file is written in the destination directory and linked to the
-/// destination with create-new semantics. The source file of an import can
-/// therefore never be overwritten by this API.
+/// The package is built from the model into a temporary file in the
+/// destination's directory, verified, and moved into place. Any failure removes
+/// the temporary file and leaves an existing destination untouched. This path
+/// and [`ImportedDocx::write_fidelity_copy_file`] build different payloads but
+/// share the same file strategy.
 pub fn write_new_docx_file(
     document: &Document,
     destination: impl AsRef<Path>,
 ) -> Result<(), DocxError> {
-    let destination = destination.as_ref();
-    write_atomically(destination, |file| write_new_docx(document, file))
+    write_atomic(destination.as_ref(), |file| write_new_docx(document, file))
 }
 
-fn write_atomically<F>(destination: &Path, write: F) -> Result<(), DocxError>
+/// Runs the one hardened file-write strategy shared by both export paths.
+///
+/// The payload produced by `write` is never trusted blindly:
+///
+/// 1. The destination's directory is resolved and must exist. A missing
+///    directory is reported before anything is created.
+/// 2. A uniquely named temporary file is created there with create-new
+///    semantics, using the process id, a monotonic counter and wall-clock
+///    nanoseconds. Keeping it next to the destination means the final move
+///    never crosses a volume.
+/// 3. `write` serializes the package into it. A payload error, a write error or
+///    a failed flush/sync removes the temporary file.
+/// 4. The temporary file is re-opened and checked to be a structurally valid
+///    DOCX package, which catches truncated or corrupt output.
+/// 5. The verified file is moved over the destination, atomically where the
+///    platform replaces an existing file (Unix `rename(2)`, Windows
+///    `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`), with a backup-based
+///    fallback documented on [`replace_destination`].
+///
+/// Every failure path removes the temporary file and, when a backup was taken,
+/// restores it, so a pre-existing destination keeps its bytes.
+fn write_atomic<F>(destination: &Path, write: F) -> Result<(), DocxError>
 where
     F: FnOnce(&mut File) -> Result<(), DocxError>,
 {
+    let directory = destination_directory(destination)?;
+    let (temporary_path, mut file) = create_temporary_file(&directory)?;
+    let mut temporary = TemporaryFileGuard::new(temporary_path);
+    write(&mut file)?;
+    file.flush()?;
+    file.sync_all()?;
+    drop(file);
+    verify_package_file(temporary.path())?;
+    replace_destination(temporary.path(), destination)?;
+    temporary.disarm();
+    Ok(())
+}
+
+/// Resolves and validates the directory a destination is written into.
+fn destination_directory(destination: &Path) -> Result<PathBuf, DocxError> {
+    if destination.file_name().is_none_or(|name| name.is_empty()) || destination.is_dir() {
+        return Err(DocxError::InvalidDestination(destination.to_path_buf()));
+    }
+    let directory = parent_directory(destination);
+    if !directory.is_dir() {
+        return Err(DocxError::MissingParentDirectory(directory));
+    }
+    Ok(directory)
+}
+
+/// Returns the directory that holds `destination`, defaulting to the current
+/// directory for a bare file name.
+fn parent_directory(destination: &Path) -> PathBuf {
     destination
-        .file_name()
-        .ok_or_else(|| DocxError::InvalidDestination(destination.to_path_buf()))?;
-    let parent = destination
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+}
 
-    // NamedTempFile creates and owns a unique file. Its drop implementation
-    // removes only that file, so a failed create cannot trigger an unrelated
-    // path cleanup race.
-    let mut temporary = NamedTempFile::new_in(parent)?;
-    write(temporary.as_file_mut())?;
-    temporary.as_file_mut().sync_all()?;
-    temporary.persist_noclobber(destination).map_err(|error| {
-        if error.error.kind() == io::ErrorKind::AlreadyExists {
-            DocxError::TargetExists(destination.to_path_buf())
-        } else {
-            DocxError::Io(error.error)
+/// Creates a new, uniquely named file in `directory`.
+///
+/// `create_new` maps to `O_EXCL` on Unix and `CREATE_NEW` on Windows, so an
+/// existing name (from another process or a leftover file) is never reused.
+fn create_temporary_file(directory: &Path) -> Result<(PathBuf, File), DocxError> {
+    for _ in 0..TEMPORARY_FILE_ATTEMPTS {
+        let path = directory.join(temporary_name("write"));
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(DocxError::Io(error)),
         }
-    })?;
+    }
+    Err(DocxError::Io(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not create a unique temporary file next to the destination",
+    )))
+}
+
+fn temporary_name(tag: &str) -> String {
+    let counter = TEMPORARY_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    format!(
+        ".tiangong-{tag}-{}-{counter}-{nanos}.tmp",
+        std::process::id()
+    )
+}
+
+/// Removes the temporary file on every path that does not reach the
+/// destination. Removal is best effort: the original error is the one the
+/// caller needs, and a leftover temporary file never shadows the destination.
+struct TemporaryFileGuard {
+    path: PathBuf,
+    remove_on_drop: bool,
+}
+
+impl TemporaryFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            remove_on_drop: true,
+        }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Keeps the file, which by then has been moved over the destination.
+    fn disarm(&mut self) {
+        self.remove_on_drop = false;
+    }
+}
+
+impl Drop for TemporaryFileGuard {
+    fn drop(&mut self) {
+        if self.remove_on_drop {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Re-opens `path` and checks that it is a structurally valid DOCX package.
+///
+/// Only the container and the package metadata are inspected, which keeps the
+/// check independent of the importer and cheap:
+///
+/// - the ZIP central directory opens and every entry name is readable, unique
+///   and non-empty;
+/// - `[Content_Types].xml` and `_rels/.rels` parse;
+/// - the main document part they resolve to exists, declares the supported main
+///   document content type and decompresses to non-empty bytes.
+///
+/// The main document XML is deliberately not parsed again. Re-importability is
+/// proven by the integration tests, which run the public importer over the
+/// files produced by both writers.
+fn verify_package_file(path: &Path) -> Result<(), DocxError> {
+    let mut archive = ZipArchive::new(File::open(path)?)
+        .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
+    let mut names = BTreeSet::new();
+    for index in 0..archive.len() {
+        let file = archive
+            .by_index_raw(index)
+            .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
+        let name = file.name().to_owned();
+        if name.is_empty() || !names.insert(name.clone()) {
+            return Err(DocxError::InvalidZip(format!(
+                "the written package has an empty or duplicate entry name {name:?}"
+            )));
+        }
+    }
+
+    let content_types_xml =
+        read_zip_part(&mut archive, CONTENT_TYPES_PART, CONTENT_TYPES_MAX_BYTES)?;
+    let relationships_xml = read_zip_part(
+        &mut archive,
+        ROOT_RELATIONSHIPS_PART,
+        RELATIONSHIPS_MAX_BYTES,
+    )?;
+    let content_types = parse_content_types(&content_types_xml)?;
+    let main_part_name = find_main_document_part(&relationships_xml)?;
+    let content_type = content_types
+        .content_type_for(&main_part_name)
+        .ok_or_else(|| DocxError::InvalidPackage {
+            part: CONTENT_TYPES_PART.to_owned(),
+            reason: format!("no content type is declared for {main_part_name}"),
+        })?;
+    if content_type != MAIN_DOCUMENT_CONTENT_TYPE {
+        return Err(DocxError::UnsupportedContentType(content_type.to_owned()));
+    }
+    let archive_name = main_part_name.strip_prefix('/').unwrap_or(&main_part_name);
+    let main_document = read_zip_part(&mut archive, archive_name, MAIN_DOCUMENT_MAX_BYTES)?;
+    if main_document.is_empty() {
+        return Err(DocxError::InvalidPackage {
+            part: main_part_name,
+            reason: "the written main document part is empty".to_owned(),
+        });
+    }
     Ok(())
+}
+
+/// Moves a verified temporary file over `destination`.
+///
+/// `std::fs::rename` already replaces an existing file on Unix (`rename(2)`) and
+/// on Windows (`MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`), and that path is
+/// atomic. If the system still refuses the replacement (a read-only or locked
+/// destination, a filesystem or Rust standard library that does not replace on
+/// this platform), the existing destination is renamed to a unique backup
+/// sibling, the temporary file is moved into place and the backup is deleted.
+/// Between those two renames the destination does not exist: that is the only
+/// non-atomic window in this module, and it cannot be removed with safe Rust
+/// because `ReplaceFileW` requires `unsafe`.
+fn replace_destination(temporary: &Path, destination: &Path) -> Result<(), DocxError> {
+    let _serialized = REPLACE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match fs::rename(temporary, destination) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            if destination.exists() {
+                replace_with_backup(temporary, destination)
+            } else {
+                Err(DocxError::Io(error))
+            }
+        }
+    }
+}
+
+fn replace_with_backup(temporary: &Path, destination: &Path) -> Result<(), DocxError> {
+    let backup = parent_directory(destination).join(temporary_name("backup"));
+    fs::rename(destination, &backup).map_err(|error| {
+        DocxError::Io(io::Error::new(
+            error.kind(),
+            format!(
+                "the existing destination {} could not be moved aside: {error}; it was left unchanged",
+                destination.display()
+            ),
+        ))
+    })?;
+
+    match fs::rename(temporary, destination) {
+        Ok(()) => {
+            // Best effort: a backup that cannot be deleted leaves the
+            // destination valid, so it is not reported as a failure.
+            let _ = fs::remove_file(&backup);
+            Ok(())
+        }
+        Err(move_error) => match fs::rename(&backup, destination) {
+            Ok(()) => Err(DocxError::Io(io::Error::new(
+                move_error.kind(),
+                format!(
+                    "moving the verified temporary file over {} failed: {move_error}; the original destination was restored",
+                    destination.display()
+                ),
+            ))),
+            Err(restore_error) => Err(DocxError::Io(io::Error::new(
+                move_error.kind(),
+                format!(
+                    "moving the verified temporary file over {} failed: {move_error}; restoring the original also failed: {restore_error}; the original bytes are preserved at {}",
+                    destination.display(),
+                    backup.display()
+                ),
+            ))),
+        },
+    }
 }
 
 fn write_faithful_package<W: Write + Seek>(
@@ -373,7 +636,7 @@ fn write_faithful_package<W: Write + Seek>(
 }
 
 fn read_package(package: Vec<u8>) -> Result<(Document, FaithfulSource), DocxError> {
-    let (main_part_name, main_document_xml, main_bom, parse) = {
+    let (main_part_name, main_document_xml, main_bom, parse, signature_parts) = {
         let mut archive = ZipArchive::new(Cursor::new(package.as_slice()))
             .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
         let content_types_xml =
@@ -406,17 +669,48 @@ fn read_package(package: Vec<u8>) -> Result<(Document, FaithfulSource), DocxErro
             main_document_xml.drain(..3);
         }
         let parse = parse_faithful_document(&main_document_xml)?;
-        (archive_name.to_owned(), main_document_xml, main_bom, parse)
+        let signature_parts = package_signature_parts(&archive);
+        (
+            archive_name.to_owned(),
+            main_document_xml,
+            main_bom,
+            parse,
+            signature_parts,
+        )
     };
+    let mut warnings = parse.warnings;
+    if let Some(first) = signature_parts.first() {
+        warnings.push(FidelityWarning::new(format!(
+            "the package contains {} XML digital signature part(s), starting with {first}; a fidelity copy keeps the signature bytes but cannot keep the signature valid",
+            signature_parts.len()
+        )));
+    }
     let faithful = FaithfulSource {
         package,
         main_part_name,
         main_xml: main_document_xml,
         main_bom,
         paragraphs: parse.paragraphs,
-        warnings: parse.warnings,
+        warnings,
     };
     Ok((parse.document, faithful))
+}
+
+/// Returns the XML digital signature parts of a package, if any.
+///
+/// Only central-directory names are read, so the scan needs no decompression.
+/// Digital signatures cover the package bytes: they are copied verbatim by a
+/// fidelity save, but any rewrite invalidates them. Repairing or re-signing is
+/// out of scope, which is why this is reported as a [`FidelityWarning`].
+fn package_signature_parts<R: Read + Seek>(archive: &ZipArchive<R>) -> Vec<String> {
+    archive
+        .file_names()
+        .filter(|name| {
+            let name = name.to_ascii_lowercase();
+            name.starts_with("_xmlsignatures/") || name.ends_with(".sigs")
+        })
+        .map(str::to_owned)
+        .collect()
 }
 
 fn read_zip_part<R: Read + Seek>(
