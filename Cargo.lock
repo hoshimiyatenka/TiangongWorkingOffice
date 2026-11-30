@@ -357,6 +357,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tiangong-xlsx"
+version = "0.1.0"
+dependencies = [
+ "quick-xml",
+ "tempfile",
+ "zip",
+]
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
