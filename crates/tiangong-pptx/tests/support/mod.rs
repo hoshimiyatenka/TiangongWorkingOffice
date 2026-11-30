@@ -11,6 +11,9 @@
 //! keeps an ordered part list and lets each test decide which relationships
 //! exist, so resolution can be tested rather than assumed.
 
+// The builder is shared by several test binaries, and no binary uses all of it.
+#![allow(dead_code)]
+
 use std::io::{Cursor, Write};
 
 use zip::write::SimpleFileOptions;

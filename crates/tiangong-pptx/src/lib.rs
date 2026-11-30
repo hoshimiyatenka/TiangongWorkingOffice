@@ -4,8 +4,8 @@
 // This file is part of Tiangong Office. See LICENSE and
 // LICENSE-ATTRIBUTION.md for the applicable license and attribution terms.
 
-//! UI-independent, read-only PPTX (PresentationML/OPC) import for Tiangong
-//! Office.
+//! UI-independent PPTX (PresentationML/OPC) import and fidelity editing for
+//! Tiangong Office.
 //!
 //! [`import_pptx`] and [`import_pptx_file`] return an [`ImportedPptx`] that
 //! holds an in-memory snapshot of the original package plus a structured
@@ -34,11 +34,19 @@
 //!
 //! # Scope
 //!
-//! This is the read-only tranche of the presentation workflow. Nothing is
-//! written and nothing is rendered. Pictures, charts, SmartArt, OLE objects,
-//! audio/video media, ink, comments, VBA and external links are recorded as
-//! [`PreservedPart`]s and reported through [`ImportedPptx::warnings`]; their
-//! bytes stay in the snapshot.
+//! Import is read-only: nothing is written and nothing is rendered. Pictures,
+//! charts, SmartArt, OLE objects, audio/video media, ink, comments, VBA and
+//! external links are recorded as [`PreservedPart`]s and reported through
+//! [`ImportedPptx::warnings`]; their bytes stay in the snapshot.
+//!
+//! [`PptxEditor`] opens an import for fidelity editing. It replaces shape text,
+//! moves, resizes and rotates top-level shapes, deletes, reorders and duplicates
+//! slides, and replaces the bytes of a media part a picture references. Every
+//! edit is a byte-range patch of the original part, and a save copies every part
+//! the editor did not rewrite, so masters, layouts, themes, notes, charts,
+//! animations and transitions are reproduced byte-for-byte. Structures outside
+//! that scope stay read-only and an edit that targets them is refused with
+//! [`PptxEditError::Unsupported`].
 //!
 //! # Limits, hostile packages and failures
 //!
@@ -65,23 +73,32 @@
 //!
 //! # Preservation
 //!
-//! [`ImportedPptx::package`] is byte-identical to the input. A later fidelity
-//! tranche can therefore copy every part the importer did not rewrite, which
-//! is what "未支持对象原样保留" requires.
+//! [`ImportedPptx::package`] is byte-identical to the input, and
+//! [`PptxEditor::package`] copies every part the editor did not rewrite, which
+//! is what "未支持对象原样保留" requires. Only the presentation part, its
+//! relationship part, `[Content_Types].xml`, edited slides, duplicated slides,
+//! media with replaced bytes and the parts that exist only for a deleted slide
+//! are ever rewritten.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod atomic;
+mod edit_error;
+mod editor;
 mod error;
 mod import;
 mod model;
 mod package;
 mod presentation;
+mod raw;
 mod shape;
 mod text;
 mod theme;
 mod xml;
 
+pub use edit_error::PptxEditError;
+pub use editor::{PptxEditor, ShapeEditability, ShapeGeometryEdit};
 pub use error::{PptxError, PptxWarning};
 pub use import::{ImportedPptx, import_pptx, import_pptx_file};
 pub use model::{
