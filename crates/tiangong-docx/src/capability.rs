@@ -11,10 +11,12 @@
 //! human-readable message, so callers can see what an import may edit without
 //! parsing [`FidelityWarning`] strings.
 //!
-//! The three structures implemented so far — plain body paragraphs, character
-//! styles and paragraph styles — are always reported as
-//! [`CapabilityState::Editable`]. Optional structures are reported only when the
-//! imported package contains them.
+//! The three base structures — plain body paragraphs, character styles and
+//! paragraph styles — are always reported as [`CapabilityState::Editable`].
+//! Optional structures are reported only when the imported package contains
+//! them; hyperlink text, bookmark-adjacent text and simple list text are also
+//! `Editable` now that workflow G tranche 2 opened them, while their markup
+//! stays preserved byte-for-byte.
 //!
 //! [`FidelityWarning`]: crate::FidelityWarning
 
@@ -136,15 +138,15 @@ impl CapabilityId {
 
     pub(crate) const fn state(self) -> CapabilityState {
         match self {
-            Self::PlainBodyParagraphs | Self::CharacterStyles | Self::ParagraphStyles => {
-                CapabilityState::Editable
-            }
-            Self::Hyperlinks
+            Self::PlainBodyParagraphs
+            | Self::CharacterStyles
+            | Self::ParagraphStyles
+            | Self::Hyperlinks
             | Self::Bookmarks
-            | Self::SimpleLists
-            | Self::Tables
-            | Self::HeaderFooterText
-            | Self::Comments => CapabilityState::PreservedReadOnly,
+            | Self::SimpleLists => CapabilityState::Editable,
+            Self::Tables | Self::HeaderFooterText | Self::Comments => {
+                CapabilityState::PreservedReadOnly
+            }
             Self::FootnotesEndnotes
             | Self::TrackedRevisions
             | Self::Fields
@@ -165,13 +167,13 @@ impl CapabilityId {
                 "paragraph properties (w:pPr: pStyle, spacing, alignment, run defaults) are preserved byte-for-byte around edited text"
             }
             Self::Hyperlinks => {
-                "hyperlinks are preserved verbatim; text in the surrounding runs of the same paragraph stays editable, the hyperlink text does not"
+                "hyperlink text is editable; the w:hyperlink element and its attributes (r:id, w:anchor, w:history) are preserved byte-for-byte and link targets cannot be changed"
             }
             Self::Bookmarks => {
-                "bookmarks are preserved verbatim; the surrounding paragraph text stays editable"
+                "bookmark markers (w:bookmarkStart/w:bookmarkEnd) are preserved byte-for-byte; text inside and around them is editable, but bookmark names and ids cannot be renamed or reassigned"
             }
             Self::SimpleLists => {
-                "list numbering (w:numPr) is preserved verbatim; the paragraph text stays editable"
+                "list numbering (w:numPr) is preserved byte-for-byte and list paragraph text is editable; list levels, numbering definitions and adding or removing list paragraphs are not supported"
             }
             Self::Tables => {
                 "tables are preserved verbatim; text inside table cells is not editable"
@@ -262,23 +264,20 @@ mod tests {
     }
 
     #[test]
-    fn implemented_scope_is_editable_and_optional_scope_is_not() {
-        assert_eq!(
-            CapabilityId::PlainBodyParagraphs.state(),
-            CapabilityState::Editable
-        );
-        assert_eq!(
-            CapabilityId::CharacterStyles.state(),
-            CapabilityState::Editable
-        );
-        assert_eq!(
-            CapabilityId::ParagraphStyles.state(),
-            CapabilityState::Editable
-        );
+    fn open_scope_is_editable_and_remaining_scope_is_not() {
         for id in [
+            CapabilityId::PlainBodyParagraphs,
+            CapabilityId::CharacterStyles,
+            CapabilityId::ParagraphStyles,
             CapabilityId::Hyperlinks,
             CapabilityId::Bookmarks,
             CapabilityId::SimpleLists,
+        ] {
+            assert_eq!(id.state(), CapabilityState::Editable, "{id:?}");
+            assert!(id.state().is_editable(), "{id:?}");
+            assert!(id.allows_coexistence(), "{id:?}");
+        }
+        for id in [
             CapabilityId::Tables,
             CapabilityId::HeaderFooterText,
             CapabilityId::FootnotesEndnotes,

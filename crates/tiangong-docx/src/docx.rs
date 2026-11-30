@@ -121,12 +121,14 @@ impl ImportedDocx {
 
     /// Returns the effective editable-scope capabilities of this import.
     ///
-    /// The three implemented structures (plain body paragraphs, character
-    /// styles and paragraph styles) are always present as
-    /// [`CapabilityState::Editable`]. Every optional structure that the package
-    /// contains — hyperlinks, bookmarks, simple lists, tables, header or footer
-    /// text, footnotes or endnotes, comments, tracked revisions, fields,
-    /// drawings and equations — is reported once with its state and edit rule.
+    /// The three base structures (plain body paragraphs, character styles and
+    /// paragraph styles) are always present as [`CapabilityState::Editable`].
+    /// Every optional structure that the package contains — hyperlinks,
+    /// bookmarks, simple lists, tables, header or footer text, footnotes or
+    /// endnotes, comments, tracked revisions, fields, drawings and equations —
+    /// is reported once with its state and edit rule. Hyperlink text,
+    /// bookmark-adjacent text and simple list text are `Editable`; the
+    /// remaining optional structures are preserved read-only or unsupported.
     /// The list is ordered by [`CapabilityId`], so the same package always
     /// produces the same sequence.
     ///
@@ -143,8 +145,8 @@ impl ImportedDocx {
     /// Returns the capability entry for one structure, if the package contains
     /// it.
     ///
-    /// The three implemented structures are always reported; optional
-    /// structures return `None` when they are absent from the package.
+    /// The three base structures are always reported; optional structures
+    /// return `None` when they are absent from the package.
     #[must_use]
     pub fn capability(&self, id: CapabilityId) -> Option<&Capability> {
         self.faithful

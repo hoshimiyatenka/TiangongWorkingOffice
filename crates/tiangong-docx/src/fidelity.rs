@@ -14,9 +14,17 @@
 //!
 //! Tables, drawings, fields, tracked revisions, equations, note references and
 //! other structures are preserved verbatim but are not editable. Each such body
-//! paragraph produces a [`FidelityWarning`]. Bookmarks, comment anchors and
-//! hyperlinks are tolerated inside an editable paragraph: their markup is
-//! copied verbatim while the surrounding plain-text runs stay editable.
+//! paragraph produces a [`FidelityWarning`]. Bookmarks and comment anchors are
+//! tolerated inside an editable paragraph: their markup is copied verbatim while
+//! the surrounding plain-text runs stay editable.
+//!
+//! A `w:hyperlink` is a transparent container. Its open and close tags and all
+//! of its attributes (`r:id`, `w:anchor`, `w:history`) stay outside every text
+//! slot, while the runs inside it become ordinary editable text slots. The link
+//! text is therefore part of the paragraph text and editable, and the link
+//! markup is copied byte-for-byte. Elements inside the hyperlink that are not
+//! supported (a drawing, a field, a smart tag, a nested paragraph) still keep
+//! the whole paragraph out of the model.
 //!
 //! The same scan records which optional structures are present so
 //! [`crate::ImportedDocx::capabilities`] can report them as structured
@@ -559,6 +567,10 @@ enum Node {
     Run(usize),
     RunProps(usize),
     Text(usize),
+    /// An inline container whose tags and attributes are preserved verbatim
+    /// while its children are treated as ordinary paragraph children. Only
+    /// `w:hyperlink` uses it today.
+    Transparent(usize),
     Opaque(Option<usize>),
 }
 
@@ -572,6 +584,7 @@ enum Parent {
     Run(usize),
     RunProps(usize),
     Text,
+    Transparent(usize),
     Opaque(Option<usize>),
 }
 
@@ -585,6 +598,7 @@ fn parent_of(node: Option<Node>) -> Parent {
         Some(Node::Run(capture)) => Parent::Run(capture),
         Some(Node::RunProps(capture)) => Parent::RunProps(capture),
         Some(Node::Text(_)) => Parent::Text,
+        Some(Node::Transparent(capture)) => Parent::Transparent(capture),
         Some(Node::Opaque(capture)) => Parent::Opaque(capture),
     }
 }
@@ -595,7 +609,8 @@ fn current_capture(nodes: &[Node]) -> Option<usize> {
         | Node::ParagraphProps(capture)
         | Node::Run(capture)
         | Node::RunProps(capture)
-        | Node::Text(capture) => Some(*capture),
+        | Node::Text(capture)
+        | Node::Transparent(capture) => Some(*capture),
         Node::Opaque(Some(capture)) => Some(*capture),
         Node::Opaque(None) | Node::Document | Node::Body => None,
     }
@@ -784,7 +799,10 @@ impl<'a> Parser<'a> {
             Parent::ParagraphProps(capture) | Parent::RunProps(capture) => {
                 Node::Opaque(Some(capture))
             }
-            Parent::Paragraph(capture) => {
+            // Children of a transparent container are decided exactly like
+            // paragraph children, so a hyperlink's runs become plain text slots
+            // while unsupported children still disable its host paragraph.
+            Parent::Paragraph(capture) | Parent::Transparent(capture) => {
                 self.start_paragraph_child(&local, namespace.as_deref(), capture)?
             }
             Parent::Run(capture) => {
@@ -842,7 +860,7 @@ impl<'a> Parser<'a> {
                     )));
                 }
             }
-            Parent::Paragraph(capture) => {
+            Parent::Paragraph(capture) | Parent::Transparent(capture) => {
                 self.empty_paragraph_child(&local, namespace.as_deref(), capture);
             }
             Parent::ParagraphProps(_) | Parent::RunProps(_) => {}
@@ -868,6 +886,9 @@ impl<'a> Parser<'a> {
             Node::Text(capture) => self.finish_text(capture, start),
             Node::Run(capture) => self.finish_run(capture),
             Node::Paragraph(capture) => self.finish_paragraph(capture, end),
+            // Closing a transparent container needs no state change: every
+            // child already contributed its text slot or its warning.
+            Node::Transparent(_) => Ok(()),
             Node::Body => {
                 if self.body_closed {
                     return Err(invalid_package("w:body must appear exactly once"));
@@ -964,10 +985,18 @@ impl<'a> Parser<'a> {
                 Ok(Node::Run(capture))
             }
             "proofErr" | "lastRenderedPageBreak" => Ok(Node::Opaque(Some(capture))),
-            // Bookmark, comment-anchor and hyperlink markup is preserved
-            // verbatim inside an editable paragraph; only the surrounding runs
-            // enter the text model. The capability table decides whether a
-            // structure may coexist with editable text.
+            // A hyperlink is a transparent container: the element and its
+            // attributes (`r:id`, `w:anchor`, `w:history`) are preserved
+            // byte-for-byte outside every text slot, while its runs enter the
+            // text model like ordinary runs. The link text is therefore
+            // editable and part of the paragraph text.
+            "hyperlink" if CapabilityId::Hyperlinks.allows_coexistence() => {
+                Ok(Node::Transparent(capture))
+            }
+            // Bookmark and comment-anchor markup is preserved verbatim inside an
+            // editable paragraph; only the surrounding runs enter the text
+            // model. The capability table decides whether a structure may
+            // coexist with editable text.
             other if coexisting_inline(other) => Ok(Node::Opaque(Some(capture))),
             other => {
                 self.mark_not_editable(capture, &unsupported_message(other));
