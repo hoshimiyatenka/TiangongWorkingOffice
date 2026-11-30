@@ -33,7 +33,7 @@ use crate::package::{
     CONTENT_TYPES_PART, ROOT_RELATIONSHIPS_PART, Relationship, declared_part_size, open_archive,
     parse_content_types, read_part_optional, read_part_required, read_relationships_optional,
     read_relationships_required, relationship_type_suffix, relationships_part_name,
-    resolve_part_target,
+    resolve_part_target, validate_archive_budget,
 };
 use crate::presentation::parse_presentation;
 use crate::shape::{collect_picture_media, parse_shape_tree};
@@ -141,8 +141,7 @@ impl ImportedPptx {
 /// The whole package is buffered because the snapshot is retained. Read-only
 /// limits apply per part; see [`crate::limits`].
 pub fn import_pptx<R: Read + Seek>(mut reader: R) -> Result<ImportedPptx, PptxError> {
-    let mut package = Vec::new();
-    reader.read_to_end(&mut package)?;
+    let package = read_bounded(&mut reader)?;
     import_package(package, None)
 }
 
@@ -151,8 +150,34 @@ pub fn import_pptx<R: Read + Seek>(mut reader: R) -> Result<ImportedPptx, PptxEr
 /// The file is opened read-only and never modified.
 pub fn import_pptx_file(path: impl AsRef<Path>) -> Result<ImportedPptx, PptxError> {
     let path = path.as_ref();
+    // Reject an oversized package from its metadata, before the bytes are read.
+    let length = std::fs::metadata(path)?.len();
+    if length > limits::MAX_PACKAGE_BYTES {
+        return Err(PptxError::InvalidZip(format!(
+            "the package is {length} bytes, above the {}-byte package limit",
+            limits::MAX_PACKAGE_BYTES
+        )));
+    }
     let package = std::fs::read(path)?;
     import_package(package, Some(path.to_path_buf()))
+}
+
+/// Buffers a package, refusing to read past [`limits::MAX_PACKAGE_BYTES`].
+///
+/// The snapshot is retained for a later fidelity save, so the compressed file
+/// itself is bounded as well as its declared parts.
+fn read_bounded<R: Read>(reader: &mut R) -> Result<Vec<u8>, PptxError> {
+    let mut package = Vec::new();
+    reader
+        .take(limits::MAX_PACKAGE_BYTES + 1)
+        .read_to_end(&mut package)?;
+    if package.len() as u64 > limits::MAX_PACKAGE_BYTES {
+        return Err(PptxError::InvalidZip(format!(
+            "the package is larger than the {}-byte package limit",
+            limits::MAX_PACKAGE_BYTES
+        )));
+    }
+    Ok(package)
 }
 
 /// Shared import path for the reader and file entry points.
@@ -164,6 +189,7 @@ fn import_package(
     let mut preserved_parts = Vec::new();
     let presentation = {
         let mut archive = open_archive(package.as_slice())?;
+        validate_archive_budget(&mut archive)?;
         read_presentation(&mut archive, &mut warnings, &mut preserved_parts)?
     };
     Ok(ImportedPptx {

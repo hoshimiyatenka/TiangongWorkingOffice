@@ -15,7 +15,8 @@ use quick_xml::events::{BytesStart, Event};
 use crate::error::{XlsxError, XlsxWarning};
 use crate::model::{CellAlignment, CellFormat, Styles};
 use crate::xml::{
-    invalid_package, invalid_xml, local_name, optional_attribute, parse_boolean, xml_error,
+    check_depth, invalid_package, invalid_xml, local_name, optional_attribute, parse_boolean,
+    xml_error,
 };
 
 /// Parses the styles part.
@@ -51,6 +52,7 @@ pub(crate) fn parse_styles(
         {
             Event::Start(element) => {
                 depth += 1;
+                check_depth(part, depth)?;
                 let qualified_name = element.name();
                 let name = local_name(qualified_name.as_ref(), part)?;
                 if !root_seen {

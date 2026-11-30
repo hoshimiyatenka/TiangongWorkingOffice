@@ -14,8 +14,8 @@ use quick_xml::events::Event;
 use crate::error::XlsxError;
 use crate::model::SheetVisibility;
 use crate::xml::{
-    attribute_by_local_name, invalid_package, invalid_xml, local_name, optional_attribute,
-    required_attribute, xml_error,
+    attribute_by_local_name, check_depth, invalid_package, invalid_xml, local_name,
+    optional_attribute, required_attribute, xml_error,
 };
 
 /// One `<sheet>` declaration of the workbook part.
@@ -46,6 +46,7 @@ pub(crate) fn parse_workbook(xml: &[u8], part: &str) -> Result<Vec<SheetDeclarat
         {
             Event::Start(element) => {
                 depth += 1;
+                check_depth(part, depth)?;
                 let qualified_name = element.name();
                 let name = local_name(qualified_name.as_ref(), part)?;
                 if !root_seen {

@@ -19,8 +19,8 @@ use crate::model::{
 };
 use crate::shared_strings::SharedStringTable;
 use crate::xml::{
-    decode_cdata, decode_text, invalid_package, invalid_xml, local_name, optional_attribute,
-    parse_boolean, xml_error,
+    check_depth, decode_cdata, decode_text, invalid_package, invalid_xml, local_name,
+    optional_attribute, parse_boolean, xml_error,
 };
 
 /// What the current text events are collected into.
@@ -109,6 +109,7 @@ pub(crate) fn parse_worksheet(
         {
             Event::Start(element) => {
                 depth += 1;
+                check_depth(part, depth)?;
                 parser.start(&element, part, warnings)?;
             }
             Event::Empty(element) => parser.empty(&element, part, shared, warnings)?,

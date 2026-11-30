@@ -13,6 +13,7 @@ use std::io::{Read, Seek};
 use zip::ZipArchive;
 
 use crate::error::PptxError;
+use crate::limits;
 use crate::model::TargetMode;
 use crate::xml::{Node, invalid_package, parse_tree};
 
@@ -24,6 +25,68 @@ pub(crate) const ROOT_RELATIONSHIPS_PART: &str = "_rels/.rels";
 /// Opens the package as a ZIP archive.
 pub(crate) fn open_archive(package: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>, PptxError> {
     ZipArchive::new(Cursor::new(package)).map_err(|error| PptxError::InvalidZip(error.to_string()))
+}
+
+/// Rejects a container that could not be an ordinary PPTX package.
+///
+/// The check runs on the ZIP central directory only, before any part is
+/// decompressed, so a bomb cannot spend memory or CPU first. It enforces the
+/// caps documented on [`crate::limits`]:
+///
+/// - at most [`limits::MAX_ZIP_ENTRIES`] entries;
+/// - non-empty entry names (duplicate names are already collapsed by the `zip`
+///   crate, so an import is deterministic);
+/// - no entry declaring more than [`limits::MAX_ENTRY_COMPRESSION_RATIO`] times
+///   its compressed size (above
+///   [`limits::ENTRY_COMPRESSION_RATIO_MIN_BYTES`]);
+/// - at most [`limits::MAX_DECLARED_PACKAGE_BYTES`] declared bytes in total.
+///
+/// Nothing is decompressed here, so this cannot itself be turned into a resource
+/// attack; the per-part caps in [`read_part_optional`] still reject a part whose
+/// real decompressed size contradicts its declaration.
+pub(crate) fn validate_archive_budget<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+) -> Result<(), PptxError> {
+    if archive.len() > limits::MAX_ZIP_ENTRIES {
+        return Err(PptxError::InvalidZip(format!(
+            "the package has {} entries, above the {}-entry limit",
+            archive.len(),
+            limits::MAX_ZIP_ENTRIES
+        )));
+    }
+    let mut declared_total = 0_u64;
+    for index in 0..archive.len() {
+        let file = archive
+            .by_index_raw(index)
+            .map_err(|error| PptxError::InvalidZip(error.to_string()))?;
+        let name = file.name().to_owned();
+        if name.is_empty() {
+            return Err(PptxError::InvalidZip(
+                "the package has an entry with an empty name".to_owned(),
+            ));
+        }
+        let declared = file.size();
+        let compressed = file.compressed_size();
+        if declared > limits::ENTRY_COMPRESSION_RATIO_MIN_BYTES
+            && declared > compressed.saturating_mul(limits::MAX_ENTRY_COMPRESSION_RATIO)
+        {
+            return Err(PptxError::InvalidPackage {
+                part: name,
+                reason: format!(
+                    "the entry declares {declared} uncompressed bytes for {compressed} compressed bytes, above the {}:1 compression-ratio limit",
+                    limits::MAX_ENTRY_COMPRESSION_RATIO
+                ),
+            });
+        }
+        declared_total = declared_total.saturating_add(declared);
+        if declared_total > limits::MAX_DECLARED_PACKAGE_BYTES {
+            return Err(PptxError::InvalidZip(format!(
+                "the package declares more than {} uncompressed bytes in total, above the package limit",
+                limits::MAX_DECLARED_PACKAGE_BYTES
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Reads one part, returning `None` when the archive has no such entry.

@@ -56,7 +56,10 @@ pub(crate) fn optional_attribute(
     name: &[u8],
     part: &str,
 ) -> Result<Option<String>, XlsxError> {
+    let mut count = 0_usize;
     for attribute in element.attributes().with_checks(true) {
+        count += 1;
+        check_attribute_budget(part, count)?;
         let attribute = attribute.map_err(|error| XlsxError::InvalidXml {
             part: part.to_owned(),
             reason: error.to_string(),
@@ -86,7 +89,10 @@ pub(crate) fn attribute_by_local_name(
     require_prefix: bool,
     part: &str,
 ) -> Result<Option<String>, XlsxError> {
+    let mut count = 0_usize;
     for attribute in element.attributes().with_checks(true) {
+        count += 1;
+        check_attribute_budget(part, count)?;
         let attribute = attribute.map_err(|error| XlsxError::InvalidXml {
             part: part.to_owned(),
             reason: error.to_string(),
@@ -142,6 +148,45 @@ pub(crate) fn xml_error(part: &str, error: quick_xml::Error) -> XlsxError {
         part: part.to_owned(),
         reason: error.to_string(),
     }
+}
+
+/// Rejects an element that declares more attributes than
+/// [`crate::limits::MAX_XML_ATTRIBUTES`].
+///
+/// The duplicate-name check `quick-xml` performs while iterating a start tag is
+/// quadratic in the attribute count (RUSTSEC-2026-0194), so the iteration is
+/// abandoned as soon as the budget is exceeded instead of scanning a crafted tag
+/// to the end.
+pub(crate) fn check_attribute_budget(part: &str, count: usize) -> Result<(), XlsxError> {
+    if count > crate::limits::MAX_XML_ATTRIBUTES {
+        return Err(invalid_package(
+            part,
+            format!(
+                "an element declares more than {} attributes",
+                crate::limits::MAX_XML_ATTRIBUTES
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Rejects a part that nests deeper than [`crate::limits::MAX_XML_DEPTH`].
+///
+/// Every streaming parser in this crate calls this after it has counted an open
+/// element, so a deliberately deep document fails with the same
+/// [`XlsxError::InvalidPackage`] shape as any other structurally invalid part
+/// instead of being parsed to the end.
+pub(crate) fn check_depth(part: &str, depth: usize) -> Result<(), XlsxError> {
+    if depth > crate::limits::MAX_XML_DEPTH {
+        return Err(invalid_package(
+            part,
+            format!(
+                "the part nests deeper than {} elements",
+                crate::limits::MAX_XML_DEPTH
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Builds an [`XlsxError::InvalidPackage`].

@@ -40,13 +40,28 @@
 //! [`PreservedPart`]s and reported through [`ImportedPptx::warnings`]; their
 //! bytes stay in the snapshot.
 //!
-//! # Limits and failures
+//! # Limits, hostile packages and failures
 //!
-//! Every parsed part is capped (see [`limits`]) and a part that exceeds its cap
-//! fails with [`PptxError::InvalidPackage`]. Malformed input is reported as an
-//! error; optional parts that are missing or malformed (notes, layouts,
-//! masters, themes) and unsupported features are warnings and never fail an
-//! import.
+//! Importing is safe for untrusted input. Before any part is decompressed the
+//! ZIP container must pass a budget check (at most 4096 entries, at most 1 GiB
+//! of declared uncompressed bytes in total, no entry declaring more than 1000:1
+//! its compressed size, and a package file of at most 1 GiB). Every parsed part
+//! is then capped by its declared size and by the number of bytes actually
+//! decompressed (see [`limits`]), and its XML tree is bounded by
+//! [`limits::MAX_XML_DEPTH`] and [`limits::MAX_XML_ELEMENTS`]. A part that
+//! contains a DOCTYPE declaration, a processing instruction or an undeclared
+//! entity is rejected, so entity expansion and external references are
+//! impossible. Relationship targets are resolved to package-internal part names:
+//! `..`, absolute paths, backslashes, query strings and fragments are rejected,
+//! and an external slide target fails the import instead of being fetched while
+//! any other external target is recorded and never opened.
+//!
+//! Malformed input is reported as [`PptxError::InvalidPackage`] or
+//! [`PptxError::InvalidXml`]; optional parts that are missing or malformed
+//! (notes, layouts, masters, themes) and unsupported features are warnings and
+//! never fail an import. Nothing panics. The threat model, the per-crate cap
+//! table and the remaining risks are documented in
+//! `docs/workflows/R-security.md`.
 //!
 //! # Preservation
 //!
@@ -85,6 +100,14 @@ pub use model::{
 /// [`PptxError::InvalidPackage`] with the part name. Preserved media is never
 /// decompressed; its declared size is checked against `MEDIA_BYTES` and an
 /// oversized part only produces a warning.
+///
+/// The container itself is bounded as well, before any part is decompressed: at
+/// most [`limits::MAX_ZIP_ENTRIES`] entries, at most [`limits::MAX_DECLARED_PACKAGE_BYTES`]
+/// declared uncompressed bytes in total, no entry above
+/// [`limits::MAX_ENTRY_COMPRESSION_RATIO`]:1, unique entry names, and a package file of
+/// at most [`limits::MAX_PACKAGE_BYTES`]. Each parsed XML part is additionally bounded
+/// by [`limits::MAX_XML_DEPTH`] and [`limits::MAX_XML_ELEMENTS`]. See
+/// `docs/workflows/R-security.md`.
 pub mod limits {
     /// `[Content_Types].xml`.
     pub const CONTENT_TYPES_BYTES: u64 = 1024 * 1024;
@@ -110,4 +133,37 @@ pub mod limits {
     pub const MAX_XML_DEPTH: usize = 256;
     /// Maximum number of XML elements the importer accepts in one part.
     pub const MAX_XML_ELEMENTS: usize = 1_000_000;
+    /// Maximum number of attributes accepted on one XML element.
+    ///
+    /// `quick-xml` checks a start tag for duplicate attribute names with a linear
+    /// scan per attribute, so an element with N attributes costs O(N^2)
+    /// comparisons (RUSTSEC-2026-0194). A real PresentationML element carries
+    /// fewer than 20 attributes, and 1024 keeps the worst case at about half a
+    /// million byte comparisons.
+    pub const MAX_XML_ATTRIBUTES: usize = 1024;
+    /// Maximum number of ZIP entries a package may contain.
+    ///
+    /// A deck has a handful of parts per slide; 4096 leaves room for large decks
+    /// with media, layouts, masters and notes.
+    pub const MAX_ZIP_ENTRIES: usize = 4096;
+    /// Maximum sum of the uncompressed sizes the ZIP central directory declares.
+    ///
+    /// 1 GiB is chosen because a presentation legitimately embeds media (each
+    /// part capped at [`MEDIA_BYTES`] for guidance) while the package is still
+    /// bounded well below what a 64-bit process can buffer twice. The cap
+    /// applies to the whole package because the complete package is retained as
+    /// the snapshot.
+    pub const MAX_DECLARED_PACKAGE_BYTES: u64 = 1024 * 1024 * 1024;
+    /// Maximum declared-to-compressed size ratio of one ZIP entry.
+    ///
+    /// XML text compresses at roughly 5:1 to 350:1 and DEFLATE cannot exceed
+    /// about 1032:1, so a ratio above 1000:1 only describes a bomb. Entries at or
+    /// below [`ENTRY_COMPRESSION_RATIO_MIN_BYTES`] are exempt, because a small
+    /// part may legitimately compress very well.
+    pub const MAX_ENTRY_COMPRESSION_RATIO: u64 = 1000;
+    /// Declared entry size below which the compression-ratio check does not
+    /// apply.
+    pub const ENTRY_COMPRESSION_RATIO_MIN_BYTES: u64 = 1024 * 1024;
+    /// Maximum size of the package bytes handed to the importer.
+    pub const MAX_PACKAGE_BYTES: u64 = 1024 * 1024 * 1024;
 }
