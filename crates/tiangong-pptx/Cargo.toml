@@ -1,6 +1,6 @@
 [package]
 name = "tiangong-pptx"
-description = "UI-independent read-only PPTX (PresentationML) import for Tiangong Office"
+description = "UI-independent PPTX (PresentationML) import and fidelity editing for Tiangong Office"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
