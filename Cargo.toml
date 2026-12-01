@@ -14,4 +14,4 @@ edition = "2024"
 rust-version = "1.85"
 license = "AGPL-3.0-only"
 authors = ["hoshimiyatenka"]
-repository = "https://github.com/hoshimiyatenka/iangongWorkingOffice"
+repository = "https://github.com/hoshimiyatenka/TiangongWorkingOffice"
