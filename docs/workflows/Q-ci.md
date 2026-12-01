@@ -3,6 +3,8 @@
 - Status: complete (local validation only; GitHub runner execution untested)
 - Branch: `wf/q-ci`
 - Baseline: `ebd2c80`
+- MSRV job: added on `wf/ci-msrv` (baseline `d85c94c`); see "Jobs and steps"
+  and the separate validation subsection below.
 - Scope: CI configuration, dependency licence policy and documentation only; no
   `crates/*/src` or test file was modified.
 
@@ -27,6 +29,10 @@ splitting them would only multiply checkout/setup cost.
 Triggers: `push` and `pull_request`. `permissions: contents: read` for the whole
 workflow. `concurrency.group = ${{ github.workflow }}-${{ github.ref }}` with
 `cancel-in-progress: true`, so a new push cancels the run of the same ref.
+
+Three jobs: `check` (the stable matrix), `msrv` (the declared 1.85 minimum) and
+`licenses` (cargo-deny). They are independent, so a failure in one still reports
+the result of the other two.
 
 ## Jobs and steps
 
@@ -65,6 +71,53 @@ scripts — they are ordinary test targets and already run inside the test step:
   (`tests/support/office_samples.rs`, `tests/office_samples.rs`) and re-opened,
   so the test step exercises the import/edit/save round trip of a real package
   structure without needing a checked-in binary fixture.
+
+### `msrv` (`ubuntu-latest`)
+
+`rust-version = "1.85"` in the workspace `Cargo.toml` is a promise, and a
+promise that no stable-toolchain job can keep: stable accepts every feature 1.85
+has, so it can never fail when the code starts using something newer. This job
+pins the exact minimum and builds against it.
+
+Linux is enough for this purpose. The MSRV is a property of the language and
+standard-library surface the code uses, not of the operating system: if a
+construct needs 1.86, it fails to compile on `ubuntu-latest` just as it would on
+Windows. A second MSRV platform would double the wall time for almost nothing:
+the workspace contains exactly two `#[cfg(windows)]` items — the peak-working-set
+reader in `tiangong-docx/benches/editor_perf.rs` and one test in
+`tiangong-session/tests/session.rs` — and both are gated items rather than
+type-defining code, so everything else compiles identically on either OS. The
+honest trade-off is that those two items are not type-checked by this job; see
+"Known limitations".
+
+| Step | Command | Covers |
+| --- | --- | --- |
+| Checkout | `actions/checkout@v4` | — |
+| Toolchain | `dtolnay/rust-toolchain@1.85.0` | exactly 1.85.0, pinned; **not** `stable` |
+| Show toolchain | `rustc -V --verbose`, `cargo -V` | proves in the log that the run really used 1.85.0 |
+| Cache | `Swatinem/rust-cache@v2` with `shared-key: msrv-1.85.0` | a cache of its own, so artifacts built by the newer stable compiler in `check` are never reused |
+| MSRV check | `cargo check --workspace --all-targets --locked` | type-checks libs, bins, tests, benches and examples against 1.85.0 |
+
+`timeout-minutes: 30` is a generous ceiling rather than a tight budget: the
+point is to fail a hung or pathologically slow job well before GitHub's default
+six-hour limit, not to constrain a normal run.
+
+Why `cargo check --all-targets --locked` and not something heavier:
+
+- **`cargo check` does not link the workspace crates.** The MSRV question is
+  "does this source compile with 1.85", and linking final binaries adds a
+  toolchain/linker dependency without changing the answer. (`cargo check` still
+  compiles and links build scripts and proc macros, because it has to run them;
+  on a normal Linux runner the C linker is present, so no shim is needed there.
+  On the Windows development machine it is needed even for `check` — see the
+  validation subsection.)
+- **`--all-targets`** is the part that makes the signal meaningful. A plain
+  `cargo check` only covers the lib/bins and would miss a test, bench or example
+  that uses a 1.86 API; `--all-targets` pulls libs, bins, tests, benches and
+  examples into the same compilation, so the whole workspace is type-checked at
+  the minimum version.
+- **`--locked`** keeps `Cargo.lock` authoritative, so the MSRV run resolves the
+  same graph as every other job instead of silently picking a newer dependency.
 
 ### `licenses` (`ubuntu-latest`)
 
@@ -146,6 +199,35 @@ Commands were run from this worktree on Windows 11, Rust 1.99.0
 cargo-deny release page and run from `target/` (git-ignored). It is the same
 version the CI action downloads, so the policy result is representative.
 
+### `msrv` job, verified for this change
+
+The table above records the original Q validation. The MSRV job was added later
+and checked separately:
+
+| Command | Result |
+| --- | --- |
+| `rustup toolchain list` before | only `stable-*`; no 1.85 |
+| `rustup toolchain install 1.85.0-x86_64-pc-windows-gnu --profile minimal` | installed, `rustc 1.85.0 (4d91de4e4 2025-02-17)` |
+| `cargo +1.85.0 check --workspace --all-targets --locked`, `RUSTFLAGS=''` | **failed**, but not on the workspace: the gnu build scripts could not link (`lld: error: unable to find library -lgcc_eh`), this machine's missing-`libgcc` problem, not a 1.85 problem |
+| `cargo +1.85.0-x86_64-pc-windows-gnu check --workspace --all-targets --locked` with the local shim | **exit 0**, `Finished dev profile`; all five crates (`tiangong-docx`, `-xlsx`, `-pptx`, `-session`, `-cli`) type-checked as 1.85 |
+| `cargo +1.85.0 …` resolving to the host-named toolchain, i.e. `1.85.0-x86_64-pc-windows-msvc` | failed, because this machine has no MSVC `link.exe` (the `link` on `PATH` is the Unix utility). Not an MSRV signal. |
+| `python -c "import yaml;yaml.safe_load(open('.github/workflows/ci.yml',encoding='utf-8'))"` | `YAML_OK`, with the new `msrv` job present |
+
+Two things worth recording about that run:
+
+- **`cargo check` does not link the workspace crates, but it does compile and
+  link build scripts and proc macros**, and those need the shim on this machine.
+  The shim is therefore a local, machine-specific requirement for *every* cargo
+  command here, `check` included; the CI job needs none of it, because a normal
+  Linux runner has a C linker and a complete `libgcc`. The MSRV surface itself
+  is what the job proves, and that part passed.
+- The stable gates were re-run for this change and stayed green: `cargo fmt --all
+  -- --check` (exit 0), `cargo clippy --workspace --all-targets --locked -- -D
+  warnings` (exit 0), `cargo test --workspace --locked` (exit 0, **332 passed /
+  0 failed**, up from the 147 above because `tiangong-session`/`tiangong-cli` and
+  their tests have landed since the original Q baseline), `RUSTDOCFLAGS='-D
+  warnings' cargo doc --workspace --no-deps --locked` (exit 0).
+
 ## Untested
 
 - **Execution on GitHub runners.** No run has happened; the workflow has never
@@ -162,6 +244,11 @@ version the CI action downloads, so the policy result is representative.
   was not observed.
 - **The cache action.** `Swatinem/rust-cache@v2` has not been observed doing a
   cold and a warm run.
+- **The `msrv` job on a GitHub runner.** The 1.85.0 toolchain and
+  `cargo check --workspace --all-targets --locked` were run locally (see the
+  validation table), and the YAML of the job parses, but
+  `dtolnay/rust-toolchain@1.85.0` on `ubuntu-latest`, the dedicated
+  `msrv-1.85.0` cache key and the GitHub runner itself were never exercised.
 - **The `cargo-deny-action` container.** The action itself was not executed; the
   equivalent command line was.
 
@@ -190,8 +277,20 @@ version the CI action downloads, so the policy result is representative.
   fixing it means bumping `quick-xml`/`zip`, which is a dependency-workflow
   decision, not a CI change. Turning the check on is the natural follow-up once
   the dependencies move.
-- **No MSRV job.** `rust-version = "1.85"` is not verified by a dedicated
-  1.85 build; CI tracks stable.
+- **MSRV is a compile check, not a test run.** The `msrv` job now proves the
+  workspace type-checks against 1.85.0; it does not execute the test suite on
+  1.85. The tests run on stable in `check`. A second test job on the minimum
+  toolchain was judged not worth the wall time: the tests exercise library
+  behaviour rather than compiler features, and a 1.85-only behavioural
+  difference is far less likely than a compile break, which the `msrv` job does
+  catch.
+- **Two `#[cfg(windows)]` items are not MSRV-checked.** The Linux `msrv` job
+  never compiles the peak-working-set reader in
+  `tiangong-docx/benches/editor_perf.rs` or the Windows-only test in
+  `tiangong-session/tests/session.rs`. They are compiled on stable by the Windows
+  `check` job, so a break there is still caught — just not at 1.85. Adding a
+  Windows MSRV job for two gated items was not judged worth a third runner
+  allocation.
 - **Licence check runs on Linux only**, so the Windows-only part of the graph is
   not licence-checked. Every crate involved is also pulled in on Linux except
   `windows-sys`/`windows-link` (MIT OR Apache-2.0, both allowed).
