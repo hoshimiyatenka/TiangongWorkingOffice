@@ -20,10 +20,10 @@ path = "src/main.rs"
 # Workspace crates plus the ZIP reader the whole workspace already uses.
 # `zip` is not a new third-party crate: tiangong-docx, tiangong-xlsx and
 # tiangong-pptx already depend on the same version with the same features.
-tiangong-docx = { path = "../tiangong-docx" }
-tiangong-pptx = { path = "../tiangong-pptx" }
-tiangong-session = { path = "../tiangong-session" }
-tiangong-xlsx = { path = "../tiangong-xlsx" }
+tiangong-docx = { version = "0.1.0", path = "../tiangong-docx" }
+tiangong-pptx = { version = "0.1.0", path = "../tiangong-pptx" }
+tiangong-session = { version = "0.1.0", path = "../tiangong-session" }
+tiangong-xlsx = { version = "0.1.0", path = "../tiangong-xlsx" }
 zip = { version = "2.2.2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]

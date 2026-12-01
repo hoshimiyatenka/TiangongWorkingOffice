@@ -11,9 +11,9 @@ repository.workspace = true
 [dependencies]
 # The three format crates of this workspace. This crate composes their public
 # import and DOCX writer APIs and adds no third-party dependency of its own.
-tiangong-docx = { path = "../tiangong-docx" }
-tiangong-xlsx = { path = "../tiangong-xlsx" }
-tiangong-pptx = { path = "../tiangong-pptx" }
+tiangong-docx = { version = "0.1.0", path = "../tiangong-docx" }
+tiangong-xlsx = { version = "0.1.0", path = "../tiangong-xlsx" }
+tiangong-pptx = { version = "0.1.0", path = "../tiangong-pptx" }
 
 [dev-dependencies]
 # MIT OR Apache-2.0; temporary directories for the file-level session tests.
