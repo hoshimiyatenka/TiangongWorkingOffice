@@ -37,7 +37,6 @@
 
 #![forbid(unsafe_code)]
 
-use std::process::Command;
 use std::time::Instant;
 
 use tiangong_docx::{
@@ -691,7 +690,7 @@ fn peak_working_set_bytes() -> Option<u64> {
     let process_id = std::process::id();
     let script =
         format!("Get-Process -Id {process_id} | Select-Object -ExpandProperty PeakWorkingSet64");
-    let output = Command::new("powershell")
+    let output = std::process::Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
         .ok()?;
