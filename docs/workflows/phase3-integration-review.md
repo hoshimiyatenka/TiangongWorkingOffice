@@ -176,3 +176,14 @@ PR 说明应明确当前分支已经推送，并把 `main` 合并列为后续审
 - 远端实时引用：`git ls-remote origin refs/heads/integration/phase3-gh refs/heads/main` 因 DNS 无法解析 `github.com` 失败，服务器状态待网络恢复后确认。
 - 测试与性能：引用已有提交和回执中的结果，本轮没有重新执行测试、clippy、doc 或 benchmark。
 
+
+## 集成方处置记录（2026-12-01）
+
+本节由集成方在审核后补充，不修改上文审核内容。
+
+- **审核文档入库**：本文件随提交 `ad36af2` 纳入 `integration/phase3-gh`，工作树无未跟踪的审核文件。
+- **状态索引更新**：`docs/README.md` 基线改为 `9e2e975`（并注明索引更新提交紧随其后、仅文档），工作区测试改为 **337 passed**，补入 S1 `82a55b2`、S3 `301070f`、性能复测 `9e2e975`、MSRV `af36c34` 与远端引用证据；各工作流文档自身的历史基线保持不变。
+- **门禁实跑**：本次处置重新执行了 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（337 passed）、`RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps`、`git diff --check`、`sh scripts/check-docs.sh`（21 文件、106 链接、0 断链），全部通过。
+- **远端实时引用**：`git ls-remote` 已恢复可用，确认 `refs/heads/integration/phase3-gh` 与本地一致（审核时 `9e2e975`，本次文档提交后更新）；`refs/heads/main` 仍为 `6cdd285`。
+- **`main` 边界**：本轮仍未对 `main` 执行合并或推送；本地 `main` 保持 `a9725fd`，相对 `origin/main` 领先 1 个提交，属既有状态。
+- **仍未关闭的外部项**：真实 Word/WPS 重开（需外部机器）、GitHub runner 的 CI 实际结果、依赖公告升级（按 S3 报告另立工作流）。
