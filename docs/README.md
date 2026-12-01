@@ -1,6 +1,6 @@
 # 天工 Office 文档索引与工作流状态
 
-- 基线：`9e2e975`（分支 `integration/phase3-gh`；本索引更新提交紧随其后，仅文档改动）
+- 基线：`7f50027`（分支 `integration/phase3-gh`；本索引更新提交紧随其后，仅文档改动）
 - 作用：汇总仓库的 crate 结构、工作流 A–S 的实际状态、现有文档入口和验证证据位置。状态只依据本基线已有的代码、文档与提交记录；没有记录的事项标为“未记录”，不推断为已完成。
 
 ## 1. 仓库定位
@@ -37,7 +37,7 @@
 | M | 格式识别与会话管理 | `done` | `ea4ed9e`，三格式保存接线 `82a55b2`；[M-session.md](workflows/M-session.md) |
 | N | 命令行与无界面验证前端 | `done`（仅本地验证；无 Office 产物、无 GUI） | `0c414e4`、`358a804`，三格式导出/校验 `82a55b2`；[N-cli.md](workflows/N-cli.md) |
 | O / P | 桌面前端（窗口、输入法、工具栏等） | `pending`：工作区没有 GUI crate | 未记录 |
-| Q | 持续集成与依赖许可策略 | `partial`：配置与本地验证完成，GitHub runner 从未执行；MSRV 1.85 job 已配置待 runner 确认 | `78abe85`、`af36c34`；[Q-ci.md](workflows/Q-ci.md)、[.github/workflows/ci.yml](../.github/workflows/ci.yml)、[deny.toml](../deny.toml) |
+| Q | 持续集成与依赖许可策略 | `done`：Windows/Linux、MSRV 1.85、依赖许可均在 GitHub runner 上通过（运行 46672592017，提交 `7f50027`） | `78abe85`、`af36c34`、`8069b4a`、`7f50027`；[Q-ci.md](workflows/Q-ci.md)、[.github/workflows/ci.yml](../.github/workflows/ci.yml)、[deny.toml](../deny.toml) |
 | R | 安全与鲁棒性：容器预算、XML 深度/属性、路径穿越、恶意压缩包、损坏包恢复 | `done` | `cc1df5e`；[R-security.md](workflows/R-security.md) |
 | S | 文档和提交规范（本文档） | `done` | `fb015ea`；[S-docs-conventions.md](workflows/S-docs-conventions.md)、[docs/README.md](README.md)、[compatibility-matrix.md](architecture/compatibility-matrix.md)、[scripts/check-docs.sh](../scripts/check-docs.sh) |
 
@@ -53,16 +53,17 @@
 - **S1 会话保存接线**：`82a55b2`。`Session` 覆盖 DOCX/XLSX/PPTX 的保存、另存与恢复；CLI `export` 三格式、`validate` 三格式内存往返。
 - **S3 依赖升级评估**：`301070f`（文档）。结论是 quick-xml 0.41 约 15 处适配、MSRV 1.79；zip 9.0.5 约 39 处适配、MSRV 需 1.88；锁文件未升级。
 - **性能复测**：`9e2e975` 在 [C-editor-perf-remeasured.md](workflows/C-editor-perf-remeasured.md) 追加 G/J/L 与会话接线后的复测。
-- **MSRV CI**：`af36c34` 引入 Rust 1.85.0 的 `msrv` job；配置完成，GitHub runner 待确认。
+- **MSRV CI**：`af36c34` 引入 Rust 1.85.0 的 `msrv` job；GitHub runner 运行 46672592017 已通过。
+- **CI 远端结果**：提交 `7f50027` 的 Windows/Linux `check`、`msrv` 与 `dependency licenses` 四个 job 全部通过。此前 `9e2e975`/`cf4c9b6` 因 Linux 上的未使用导入失败（`8069b4a` 修复），`8069b4a` 因内部路径依赖未声明版本触发 cargo-deny wildcard 失败（`7f50027` 修复）。细节见 [Q-ci.md](workflows/Q-ci.md#github-runner-results)。
 - **第二轮集成审核**：[phase3-integration-review.md](workflows/phase3-integration-review.md)。
-- **远端状态**：`git ls-remote` 确认 `origin/integration/phase3-gh` 为 `9e2e975`、`origin/main` 为 `6cdd285`；本地 `main` 为 `a9725fd`（本地领先 1 个提交，本轮未合并、未推送 `main`）。
+- **远端状态**：`origin/integration/phase3-gh` 与本地同步（记录时为 `7f50027`，本索引提交随后推送）；`origin/main` 仍为 `6cdd285`，本地 `main` 为 `a9725fd`（本地领先 1 个提交，本轮未合并、未推送 `main`）。
 
 ## 4. 验证证据在哪里
 
 1. **工作流报告**：`docs/workflows/*.md` 的 `Tests`/`Verified`/`Validation` 小节记录该批次的命令与结果；`Benchmarks` 记录性能数据（没有测量时明确写 `n/a` 或“未测”）。
 2. **提交记录**：每个实现提交正文末尾有 `Validation:` 行，记录实际执行的 `cargo fmt`/`clippy`/`test`/`doc` 及结果。例如 `358a804` 的 `Validation:` 记录工作区 238 passed；`ea4ed9e` 记录 182 passed（163 + 19）。可用 `git log --grep='^Validation:'` 检索。
 3. **可重复检查**：
-   - Markdown 相对链接：`sh scripts/check-docs.sh`（当前 21 个文件、104 条链接、0 断链）
+   - Markdown 相对链接：`sh scripts/check-docs.sh`（当前 21 个文件、110 条链接、0 断链）
    - 代码门禁（Windows 需先 `export RUSTFLAGS='-C link-arg=-LD:/001_TiangongWorkingOffice/target/mingw-shim'`）：
      `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps`
    - CI 定义：`.github/workflows/ci.yml`（Windows + Linux；本地 MinGW 垫片不属于 CI）。

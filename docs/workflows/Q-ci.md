@@ -1,8 +1,9 @@
 # 工作流 Q，持续集成
 
-- Status: complete (local validation only; GitHub runner execution untested)
+- Status: complete (local validation and GitHub runner execution verified; see
+  "GitHub runner results")
 - Branch: `wf/q-ci`
-- Baseline: `ebd2c80`
+- Baseline: `ebd2c80`；runner 结果记录于 `integration/phase3-gh` 的 `7f50027`
 - MSRV job: added on `wf/ci-msrv` (baseline `d85c94c`); see "Jobs and steps"
   and the separate validation subsection below.
 - Scope: CI configuration, dependency licence policy and documentation only; no
@@ -171,7 +172,10 @@ Notes:
   other crate (they are AGPL-3.0-only and allowed explicitly).
 - `[bans]`: `wildcards = "deny"` (a `*` requirement makes builds
   unreproducible), `multiple-versions = "warn"` (transitive duplicates are not a
-  licence concern and there are none today), `deny`/`skip` are empty.
+  licence concern and there are none today), `deny`/`skip` are empty. A
+  path-only internal dependency (`{ path = "../tiangong-docx" }`) is a wildcard
+  requirement and fails this check, so the CLI and session manifests declare
+  `version = "0.1.0"` alongside the path.
 
 ## Validation performed locally
 
@@ -228,29 +232,71 @@ Two things worth recording about that run:
   their tests have landed since the original Q baseline), `RUSTDOCFLAGS='-D
   warnings' cargo doc --workspace --no-deps --locked` (exit 0).
 
-## Untested
+## GitHub runner results
 
-- **Execution on GitHub runners.** No run has happened; the workflow has never
-  been pushed and no GitHub-side lint (`actionlint`, the Actions schema) was
-  available locally. Only the YAML structure and the underlying `cargo`/`cargo
-  deny` commands were validated.
-- **The Windows (MSVC) toolchain.** Every local build used the
-  `x86_64-pc-windows-gnu` toolchain plus the local link shim. CI uses
-  `windows-latest` with the default MSVC toolchain and no shim; that combination
-  was not exercised here.
-- **Linux.** The `ubuntu-latest` job was not run. The Linux dependency graph
-  additionally contains `rustix`/`linux-raw-sys` (via `tempfile`), which were
-  never compiled or linted locally; the licence policy covers them, the build
-  was not observed.
-- **The cache action.** `Swatinem/rust-cache@v2` has not been observed doing a
-  cold and a warm run.
-- **The `msrv` job on a GitHub runner.** The 1.85.0 toolchain and
-  `cargo check --workspace --all-targets --locked` were run locally (see the
-  validation table), and the YAML of the job parses, but
-  `dtolnay/rust-toolchain@1.85.0` on `ubuntu-latest`, the dedicated
-  `msrv-1.85.0` cache key and the GitHub runner itself were never exercised.
-- **The `cargo-deny-action` container.** The action itself was not executed; the
-  equivalent command line was.
+The workflow now runs on GitHub Actions for every push to
+`integration/phase3-gh`. The final run, on `7f50027` (2026-12-01
+14:53:27–14:55:30 UTC, 2m03s wall), passed all four jobs:
+
+| Job | Result | Wall time |
+| --- | --- | --- |
+| `check (ubuntu-latest)` | success | 53s |
+| `check (windows-latest)` | success | 2m01s |
+| `msrv (Rust 1.85.0)` | success | 22s |
+| `dependency licenses` | success | 23s |
+
+Run: <https://github.com/hoshimiyatenka/TiangongWorkingOffice/actions/runs/46672592017>
+
+Two failures preceded that run; both were configuration problems, both fixed:
+
+1. `9e2e975` and `cf4c9b6`: `check (ubuntu-latest)` rejected
+   `crates/tiangong-docx/benches/editor_perf.rs` with `unused import:
+   std::process::Command` (`-D unused-imports` implied by `-D warnings`). The
+   import existed only for the `#[cfg(windows)]` peak-working-set helper, so it
+   is now the fully qualified path inside that helper (`8069b4a`).
+2. `8069b4a`: every job passed except `dependency licenses`. `cargo-deny`
+   rejects wildcard requirements, and a path-only internal dependency
+   (`tiangong-docx = { path = "..." }`) carries an implicit `*` version. The CLI
+   and session manifests now declare `version = "0.1.0"` alongside the path
+   (`7f50027`); `Cargo.lock` is unchanged.
+
+The second failure was reproduced locally with the same prebuilt
+`cargo-deny 0.22.2` binary. After the fix it reports `bans ok, licenses ok`,
+with only the non-fatal `license-not-encountered` warning for
+`Apache-2.0 WITH LLVM-exception` (that expression is absent from the Windows
+graph; the Linux job warns but does not fail).
+
+Notes on what the green run proves and does not prove:
+
+- The **Windows MSVC** toolchain, the **Linux** dependency graph
+  (`rustix`/`linux-raw-sys` via `tempfile`), the **MSRV job on
+  `ubuntu-latest`** and the **`cargo-deny-action` container** are now
+  exercised for the first time, closing the corresponding gaps listed in the
+  original Q report.
+- The test step passed on both platforms, but its count is not parsed from the
+  runner log. The workspace count recorded in the index (337) comes from the
+  local rerun before this documentation commit.
+- The `msrv` job remains a type-check, not a test run; benchmark numbers are
+  still not collected on the shared runner (see "Known limitations").
+- One non-fatal annotation remains: `actions/checkout@v4` targets Node.js 20,
+  which GitHub currently force-runs on Node.js 24. It does not affect results
+  and should be revisited when the action is upgraded.
+
+## Previously untested, now verified on runners
+
+The following gaps from the original report were closed by the runs above:
+
+- GitHub runner execution of the whole workflow (`check` on both platforms).
+- The Windows (MSVC) toolchain with no local link shim, plus the two
+  `#[cfg(windows)]` items the Linux jobs skip.
+- The Linux build and dependency graph.
+- The `msrv` job with `dtolnay/rust-toolchain@1.85.0` and its own cache key.
+- The `cargo-deny-action` container and the `--all-features` policy check.
+
+Still not verified by design: benchmark numbers (not collected), real
+Office/WPS reopening (external machine, see
+[D-office-acceptance.md](D-office-acceptance.md)), and a cold-cache
+observation of `Swatinem/rust-cache@v2` (the green run reused a warm cache).
 
 ## Known limitations
 

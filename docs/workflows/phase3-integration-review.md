@@ -187,3 +187,23 @@ PR 说明应明确当前分支已经推送，并把 `main` 合并列为后续审
 - **远端实时引用**：`git ls-remote` 已恢复可用，确认 `refs/heads/integration/phase3-gh` 与本地一致（审核时 `9e2e975`，本次文档提交后更新）；`refs/heads/main` 仍为 `6cdd285`。
 - **`main` 边界**：本轮仍未对 `main` 执行合并或推送；本地 `main` 保持 `a9725fd`，相对 `origin/main` 领先 1 个提交，属既有状态。
 - **仍未关闭的外部项**：真实 Word/WPS 重开（需外部机器）、GitHub runner 的 CI 实际结果、依赖公告升级（按 S3 报告另立工作流）。
+
+## 远端 CI 落地回执（2026-12-01，续）
+
+在上一节之后，GitHub runner 结果已返回，并顺带修复了两个只在远端暴露的问题：
+
+1. **Linux clippy 失败**：`9e2e975` 与 `cf4c9b6` 的 `check (ubuntu-latest)` 在
+   `crates/tiangong-docx/benches/editor_perf.rs` 报 `unused import:
+   std::process::Command`（`-D warnings` 隐含 `-D unused-imports`）。该导入只服务于
+   `#[cfg(windows)]` 的峰值内存读取函数，已改为函数内全限定路径，提交 `8069b4a`。
+2. **依赖许可失败**：`8069b4a` 除 `dependency licenses` 外全部通过。`cargo-deny`
+   把只有 `path` 的内部依赖视为通配版本（隐式 `*`）。CLI 与 session 清单已为内部依赖
+   补上 `version = "0.1.0"`，提交 `7f50027`，`Cargo.lock` 未变。
+
+最终运行 **46672592017**（提交 `7f50027`，2026-12-01 14:53–14:55 UTC）四个 job 全部
+成功：`check (ubuntu-latest)`、`check (windows-latest)`、`msrv (Rust 1.85.0)`、
+`dependency licenses`。因此 Q 的状态从“配置完成、runner 待确认”更新为“runner 已通过”，
+对应记录写入 [Q-ci.md](Q-ci.md#github-runner-results) 与 [docs/README.md](../README.md)。
+
+仍未关闭的只有外部项：真实 Word/WPS 重开、依赖公告升级（按 S3 报告另立工作流）。
+`main` 仍未合并、未推送。

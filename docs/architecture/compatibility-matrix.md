@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | 包版本 | `0.1.0` | `Cargo.toml` `[workspace.package]` |
 | Rust edition | 2024 | 同上 |
-| MSRV | `rust-version = "1.85"`；CI 有 `msrv` job（ubuntu-latest，Rust 1.85.0，`cargo check --workspace --all-targets --locked`，见 [Q-ci.md](../workflows/Q-ci.md)） | 同上 |
+| MSRV | `rust-version = "1.85"`；CI 有 `msrv` job（ubuntu-latest，Rust 1.85.0，`cargo check --workspace --all-targets --locked`），GitHub runner 已通过（提交 `7f50027`，运行 46672592017，见 [Q-ci.md](../workflows/Q-ci.md)） | 同上 |
 | 许可 | `AGPL-3.0-only`（仅第 3 版）+ 第 7(b) 节署名条款 | `Cargo.toml`、[LICENSE](../../LICENSE)、[LICENSE-ATTRIBUTION.md](../../LICENSE-ATTRIBUTION.md) |
 | resolver | 3 | `Cargo.toml` |
 | 工作区成员 | `tiangong-docx`、`tiangong-xlsx`、`tiangong-pptx`、`tiangong-session`、`tiangong-cli` | `Cargo.toml` |
@@ -119,7 +119,7 @@
 - **DOCX 不编辑修订、字段与目录**（第 11–12 项）；图片、绘图、公式只保留不编辑；超链接目标、书签名称、列表层级、表格结构、页眉页脚/注释/批注的结构与元数据都只读。
 - **没有可复现的真实 Office 验收**：本机 Word/WPS COM 自动化打开失败（`0xFFF40005`），所有自动化测试样本都是合成包；`6cdd285` 的 Validation 只有一条“WPS 实机重开一致”的文字记录，没有随仓库保存的样本、步骤或截图。可脚本化的验收仍待外部机器（D 报告、`scripts/office/*.ps1`）。
 - **测试不含 Office/LibreOffice 产物**：XLSX/PPTX 只用测试内构造的最小包验证；LibreOffice、Google Sheets、加密包等生产者未覆盖（I/K 的 Untested 小节）。
-- **MSRV 有 CI job 但未在 runner 执行**：`msrv` job 使用 1.85.0 跑 `cargo check --all-targets --locked`；本机在 gnu 垫片下通过，GitHub runner 从未实跑。
+- **MSRV 与 CI**：`msrv` job 使用 1.85.0 跑 `cargo check --all-targets --locked`；本机在 gnu 垫片下通过，GitHub runner（运行 46672592017，提交 `7f50027`）的 Windows/Linux `check`、`msrv` 与 `dependency licenses` 四个 job 也全部通过。MSRV job 只做类型检查，不运行测试。
 - **依赖公告未门禁**：见 §5，`cargo deny check advisories` 当前会失败，修复需要升级 `quick-xml`/`zip`。
 - **会话层限制**：最近文件不持久化、无崩溃恢复发现、无跨保存撤销；保存目标只校验扩展名而不重新嗅探内容；`revert` 无冲突检测；占用探测是尽力而为（安全 Rust 无法申请 Win32 共享模式）。
 - **CLI 限制**：`hash` 是 FNV-1a 64 非加密摘要（SHA-256 需新依赖，属后续决策）；`replace` 不支持跨段或 CR/LF；`validate` 只比较段落文本；输出无 JSON/静默模式；`hash --part` 的 ZIP64/加密/压缩方法支持范围取决于工作区共享的 `zip` 读取器。
