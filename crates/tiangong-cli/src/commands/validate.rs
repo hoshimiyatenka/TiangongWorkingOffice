@@ -6,18 +6,25 @@
 
 //! `tiangong validate <file>`
 //!
-//! Deeper structural validation than `verify`. For a DOCX the command
-//! re-serializes what the crate can — the fidelity copy — into memory, imports
-//! the result again and compares every paragraph text with the original, which
-//! proves that the package the writer produces is the package the reader accepts.
-//! Spreadsheet and presentation packages have no writer in this build, so for
-//! them the command imports, reports the warnings and says so; it does not claim
-//! a round trip it cannot perform.
+//! Deeper structural validation than `verify`. For every family the command
+//! re-serializes the fidelity copy **into memory** (a `Cursor<Vec<u8>>`, so no
+//! temporary file is created), imports the result again and compares one coarse
+//! invariant that proves the writer produced a package the reader accepts:
+//!
+//! - DOCX: every paragraph text, in order;
+//! - XLSX: the sheet names, in workbook order;
+//! - PPTX: the slide count.
+//!
+//! The comparison is deliberately coarse. `validate` proves the fidelity writer
+//! round-trips the model it was given; it does not compare styles, package parts
+//! or byte equality, and it does not exercise an edit.
 
 use std::io::Cursor;
 
 use tiangong_docx::import_docx;
+use tiangong_pptx::import_pptx;
 use tiangong_session::{DocumentFormat, Session};
+use tiangong_xlsx::import_xlsx;
 
 use crate::Failure;
 use crate::args::{FlagSpec, ParsedArgs};
@@ -43,29 +50,29 @@ pub(crate) fn run(tokens: &[String], console: &mut Console) -> Result<i32, Failu
         console.line(format!("  warning: {warning}"));
     }
 
-    match session.format() {
-        DocumentFormat::Word => {
-            let passed = validate_word(&session, console)?;
-            console.line(if passed {
-                "result     PASS"
-            } else {
-                "result     FAIL"
-            });
-            Ok(if passed {
-                crate::EXIT_OK
-            } else {
-                crate::EXIT_FAILURE
-            })
-        }
+    let passed = match session.format() {
+        DocumentFormat::Word => validate_word(&session, console)?,
+        DocumentFormat::Spreadsheet => validate_spreadsheet(&session, console)?,
+        DocumentFormat::Presentation => validate_presentation(&session, console)?,
         _ => {
             console.line(format!(
-                "round-trip not applicable: the {} importer is read-only and this build has no writer for it",
+                "round-trip not applicable: this build has no writer for the {}",
                 session.format().display_name()
             ));
             console.line("result     PASS (import and warnings only)");
-            Ok(crate::EXIT_OK)
+            return Ok(crate::EXIT_OK);
         }
-    }
+    };
+    console.line(if passed {
+        "result     PASS"
+    } else {
+        "result     FAIL"
+    });
+    Ok(if passed {
+        crate::EXIT_OK
+    } else {
+        crate::EXIT_FAILURE
+    })
 }
 
 /// Serializes the word document into memory, re-imports it and compares text.
@@ -117,12 +124,136 @@ fn validate_word(session: &Session, console: &mut Console) -> Result<bool, Failu
         before.len(),
         bytes.len()
     ));
-    let reimported_warnings = reimported.warnings().len();
-    if reimported_warnings > imported.warnings().len() {
+    report_warning_growth(
+        imported.warnings().len(),
+        reimported.warnings().len(),
+        console,
+    );
+    Ok(true)
+}
+
+/// Serializes the workbook into memory, re-imports it and compares sheet names.
+fn validate_spreadsheet(session: &Session, console: &mut Console) -> Result<bool, Failure> {
+    let workbook = session.as_spreadsheet().ok_or_else(|| {
+        Failure::command("the session reports a spreadsheet but holds no workbook")
+    })?;
+
+    let mut buffer = Cursor::new(Vec::new());
+    match workbook.write_fidelity_copy(&mut buffer) {
+        Ok(()) => {}
+        Err(error) => {
+            console.line(format!("serialize  FAIL ({error})"));
+            return Ok(false);
+        }
+    }
+    let bytes = buffer.into_inner();
+    let package_len = bytes.len();
+    console.line(format!(
+        "serialize  PASS ({package_len} byte fidelity copy in memory)"
+    ));
+
+    let reimported = match import_xlsx(Cursor::new(bytes.as_slice())) {
+        Ok(reimported) => reimported,
+        Err(error) => {
+            console.line(format!("re-import  FAIL ({error})"));
+            return Ok(false);
+        }
+    };
+    console.line("re-import  PASS");
+
+    let before = sheet_names(
+        workbook
+            .workbook()
+            .sheets()
+            .iter()
+            .map(|sheet| sheet.name()),
+    );
+    let after = sheet_names(
+        reimported
+            .workbook()
+            .sheets()
+            .iter()
+            .map(|sheet| sheet.name()),
+    );
+    if before != after {
         console.line(format!(
-            "warning    the re-import reported {reimported_warnings} warning(s), more than the source's {}",
-            imported.warnings().len()
+            "round-trip FAIL ({} sheet name(s) {before:?} before, {} {after:?} after)",
+            before.len(),
+            after.len()
+        ));
+        return Ok(false);
+    }
+    console.line(format!(
+        "round-trip PASS ({} sheet name(s) identical, {package_len} byte package)",
+        before.len()
+    ));
+    report_warning_growth(
+        workbook.warnings().len(),
+        reimported.warnings().len(),
+        console,
+    );
+    Ok(true)
+}
+
+/// Serializes the presentation into memory, re-imports it and compares the slide
+/// count.
+fn validate_presentation(session: &Session, console: &mut Console) -> Result<bool, Failure> {
+    let presentation = session.as_presentation().ok_or_else(|| {
+        Failure::command("the session reports a presentation but holds no editor")
+    })?;
+
+    let mut buffer = Vec::new();
+    match presentation.write_fidelity_copy(&mut buffer) {
+        Ok(()) => {}
+        Err(error) => {
+            console.line(format!("serialize  FAIL ({error})"));
+            return Ok(false);
+        }
+    }
+    let bytes = buffer;
+    let package_len = bytes.len();
+    console.line(format!(
+        "serialize  PASS ({package_len} byte fidelity copy in memory)"
+    ));
+
+    let reimported = match import_pptx(Cursor::new(bytes.as_slice())) {
+        Ok(reimported) => reimported,
+        Err(error) => {
+            console.line(format!("re-import  FAIL ({error})"));
+            return Ok(false);
+        }
+    };
+    console.line("re-import  PASS");
+
+    let before = presentation.slide_count();
+    let after = reimported.presentation().slides().len();
+    if before != after {
+        console.line(format!(
+            "round-trip FAIL ({before} slide(s) before, {after} after)"
+        ));
+        return Ok(false);
+    }
+    console.line(format!(
+        "round-trip PASS ({before} slide(s) identical, {package_len} byte package)"
+    ));
+    report_warning_growth(
+        presentation.warnings().len(),
+        reimported.warnings().len(),
+        console,
+    );
+    Ok(true)
+}
+
+/// Collects sheet names, keeping the workbook order.
+fn sheet_names<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    names.map(str::to_owned).collect()
+}
+
+/// Notes when re-importing reported more warnings than the source.
+fn report_warning_growth(before: usize, after: usize, console: &mut Console) {
+    if after > before {
+        console.line(format!(
+            "warning    the re-import reported {after} warning(s), more than the source's {before}"
         ));
     }
-    Ok(true)
 }

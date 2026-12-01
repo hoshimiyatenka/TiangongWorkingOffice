@@ -19,12 +19,14 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 use tiangong_docx::{Document, EditCommand, TextPosition};
+use tiangong_pptx::{Shape, import_pptx};
 use tiangong_session::{
     AutoSaveHook, AutosaveDecision, AutosaveOutcome, AutosavePolicy, DetectedFormat,
     DocumentFormat, DocumentState, FormatDetectError, FormatError, FormatEvidence, LockProbe,
     RecentFiles, Session, SessionDocument, SessionError, detect_format, detect_format_bytes,
     probe_writable,
 };
+use tiangong_xlsx::CellInput;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -172,7 +174,7 @@ fn deck_package() -> Vec<u8> {
     let presentation_relationships =
         relationships(&[("rId1", SLIDE_RELATIONSHIP, "slides/slide1.xml")]);
     let slide = format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld xmlns:a="{DRAWING_NAMESPACE}" xmlns:r="{OFFICE_RELATIONSHIP_NAMESPACE}" xmlns:p="{PRESENTATION_NAMESPACE}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld></p:sld>"#
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld xmlns:a="{DRAWING_NAMESPACE}" xmlns:r="{OFFICE_RELATIONSHIP_NAMESPACE}" xmlns:p="{PRESENTATION_NAMESPACE}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title 1"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Deck title</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#
     );
     zip(&[
         (
@@ -230,6 +232,59 @@ fn word_texts(session: &Session) -> Vec<String> {
     )
 }
 
+/// Returns one cell's displayed value, or an empty string when it is empty.
+fn cell_text(session: &Session, sheet: &str, row: u32, column: u32) -> String {
+    let worksheet = session
+        .as_spreadsheet()
+        .expect("the session holds a workbook")
+        .workbook()
+        .sheet_by_name(sheet)
+        .expect("the sheet is named")
+        .worksheet()
+        .expect("the sheet is a grid");
+    worksheet
+        .cell(row, column)
+        .map_or_else(String::new, |cell| cell.value().to_string())
+}
+
+/// Returns the shape text of an open presentation as its next save would write
+/// it, read back from the built package.
+///
+/// The editor keeps the edited slides as patched XML next to the untouched
+/// import, so the import's model describes the file the session opened, not the
+/// in-memory edits. Re-importing the built package is the public way to read
+/// what a save would produce.
+fn shape_texts(session: &Session) -> Vec<String> {
+    let package = session
+        .as_presentation()
+        .expect("the session holds a presentation")
+        .package()
+        .expect("the edited package builds");
+    let imported = import_pptx(Cursor::new(package)).expect("the built package re-imports");
+    let mut texts = Vec::new();
+    for slide in imported.presentation().slides() {
+        collect_shape_texts(slide.shapes(), &mut texts);
+    }
+    texts
+}
+
+/// Appends the non-empty paragraphs of these shapes, descending into groups.
+fn collect_shape_texts(shapes: &[Shape], texts: &mut Vec<String>) {
+    for shape in shapes {
+        if let Some(body) = shape.text_body() {
+            for paragraph in body.paragraphs() {
+                let text = paragraph.text();
+                if !text.is_empty() {
+                    texts.push(text);
+                }
+            }
+        }
+        if let Shape::Group(group) = shape {
+            collect_shape_texts(group.children(), texts);
+        }
+    }
+}
+
 /// Appends text to the first paragraph of an open word session and commits it.
 fn append_and_commit(session: &mut Session, at: usize, text: &str) -> bool {
     let mut editor = session
@@ -277,7 +332,8 @@ fn extension_and_content_agree_for_each_family() {
     assert_eq!(detected_format(&upper).format(), DocumentFormat::Word);
 
     assert!(DocumentFormat::Word.is_writable());
-    assert!(!DocumentFormat::Spreadsheet.is_writable());
+    assert!(DocumentFormat::Spreadsheet.is_writable());
+    assert!(DocumentFormat::Presentation.is_writable());
     assert_eq!(DocumentFormat::Presentation.extension(), "pptx");
 }
 
@@ -517,6 +573,7 @@ fn opens_each_family_and_exposes_typed_accessors() {
     assert_eq!(
         deck.as_presentation()
             .expect("a presentation")
+            .source()
             .presentation()
             .slides()
             .len(),
@@ -763,67 +820,275 @@ fn a_failed_word_save_keeps_the_file_and_a_retry_succeeds() {
 }
 
 // ---------------------------------------------------------------------------
-// Read-only families
+// Spreadsheet and presentation editing
 // ---------------------------------------------------------------------------
 
 #[test]
-fn read_only_families_refuse_every_write_without_touching_the_destination() {
+fn spreadsheet_session_edits_saves_in_place_and_reopens() {
     let directory = TempDir::new().expect("a temporary directory");
-    let sheet_path = write_file(directory.path(), "data.xlsx", &sheet_package("42"));
-    let deck_path = write_file(directory.path(), "deck.pptx", &deck_package());
+    let path = write_file(directory.path(), "data.xlsx", &sheet_package("42"));
+
+    let mut session = Session::open(&path).expect("the workbook opens");
+    assert_eq!(session.state(), DocumentState::Clean);
+    assert_eq!(cell_text(&session, "Data", 0, 0), "42");
+
+    // The edit goes into the session's own workbook and is applied only when the
+    // caller says so.
+    session
+        .as_spreadsheet_mut()
+        .expect("a spreadsheet session")
+        .sheet_mut("Data")
+        .expect("the sheet is editable")
+        .set_cell_a1("A1", CellInput::Text("edited".to_owned()))
+        .expect("the cell accepts text");
+    assert_eq!(cell_text(&session, "Data", 0, 0), "edited");
+    assert!(
+        !session.is_modified(),
+        "an edit is not a modification by itself"
+    );
+
+    session.mark_modified();
+    assert!(session.is_modified());
+    assert_eq!(session.save_state(), &tiangong_session::SaveState::NotSaved);
+
+    session.save().expect("the fidelity save succeeds");
+    assert!(!session.is_modified());
+    assert!(session.save_state().is_saved());
+
+    let reopened = Session::open(&path).expect("the saved workbook reopens");
+    assert_eq!(cell_text(&reopened, "Data", 0, 0), "edited");
+    // The unrelated package parts survive: the workbook part and its sheet list
+    // are still addressable after the save.
+    assert_eq!(
+        reopened
+            .as_spreadsheet()
+            .expect("a spreadsheet")
+            .workbook()
+            .sheets()
+            .len(),
+        1
+    );
+
+    // save_as adopts the new path and leaves the source alone.
+    session
+        .as_spreadsheet_mut()
+        .expect("a spreadsheet session")
+        .sheet_mut("Data")
+        .expect("the sheet is editable")
+        .set_cell_a1("A1", CellInput::Text("copied".to_owned()))
+        .expect("the cell accepts text");
+    session.mark_modified();
+    let copy = directory.path().join("copy.xlsx");
+    session.save_as(&copy).expect("the copy is written");
+    assert_eq!(session.path(), copy.as_path());
+    assert!(!session.is_modified());
+    assert_eq!(
+        cell_text(&Session::open(&copy).expect("the copy opens"), "Data", 0, 0),
+        "copied"
+    );
+    assert_eq!(
+        cell_text(
+            &Session::open(&path).expect("the source opens"),
+            "Data",
+            0,
+            0
+        ),
+        "edited"
+    );
+
+    // A foreign extension is refused before anything is written.
+    let foreign = directory.path().join("copy.docx");
+    assert!(matches!(
+        session.save_as(&foreign),
+        Err(SessionError::ExtensionMismatch { .. })
+    ));
+    assert!(!foreign.exists());
+    assert_eq!(session.path(), copy.as_path());
+}
+
+#[test]
+fn a_failed_spreadsheet_save_keeps_the_bytes_and_is_retryable() {
+    let directory = TempDir::new().expect("a temporary directory");
+    let path = write_file(directory.path(), "retry.xlsx", &sheet_package("42"));
+    let before = fs::read(&path).expect("the source is readable");
+    let mut session = Session::open(&path).expect("the workbook opens");
+    session
+        .as_spreadsheet_mut()
+        .expect("a spreadsheet session")
+        .sheet_mut("Data")
+        .expect("the sheet is editable")
+        .set_cell_a1("A1", CellInput::Text("edited".to_owned()))
+        .expect("the cell accepts text");
+    session.mark_modified();
+
+    // The destination directory does not exist, so the atomic writer refuses
+    // before creating anything.
+    let missing = directory.path().join("missing");
+    let target = missing.join("out.xlsx");
+    let error = session
+        .save_as(&target)
+        .expect_err("the parent directory is missing");
+    match &error {
+        SessionError::Save {
+            format: DocumentFormat::Spreadsheet,
+            source,
+            ..
+        } => assert_eq!(source.format(), DocumentFormat::Spreadsheet),
+        other => panic!("expected a spreadsheet save error, got {other:?}"),
+    }
+    assert!(session.save_state().failure().is_some());
+    assert!(session.is_modified(), "the edit stays in memory");
+    assert_eq!(session.path(), path.as_path());
+    assert!(!missing.exists());
+    assert_eq!(fs::read(&path).expect("the source is readable"), before);
+
+    fs::create_dir(&missing).expect("the directory is created");
+    session.save_as(&target).expect("the retry succeeds");
+    assert!(!session.is_modified());
+    assert!(session.save_state().is_saved());
+    assert_eq!(
+        cell_text(
+            &Session::open(&target).expect("the saved copy opens"),
+            "Data",
+            0,
+            0
+        ),
+        "edited"
+    );
+}
+
+#[test]
+fn presentation_session_edits_shape_text_saves_and_reopens() {
+    let directory = TempDir::new().expect("a temporary directory");
+    let path = write_file(directory.path(), "deck.pptx", &deck_package());
+
+    let mut session = Session::open(&path).expect("the deck opens");
+    assert_eq!(shape_texts(&session), vec!["Deck title".to_owned()]);
+    let replaced = session
+        .as_presentation_mut()
+        .expect("a presentation session")
+        .replace_text_in_shape(0, "2", "Deck title", "Edited title")
+        .expect("the shape is editable");
+    assert_eq!(replaced, 1);
+    assert_eq!(shape_texts(&session), vec!["Edited title".to_owned()]);
+    assert!(!session.is_modified());
+
+    session.mark_modified();
+    session.save().expect("the fidelity save succeeds");
+    assert!(!session.is_modified());
+    assert!(session.save_state().is_saved());
+
+    let reopened = Session::open(&path).expect("the saved deck reopens");
+    assert_eq!(shape_texts(&reopened), vec!["Edited title".to_owned()]);
+    assert_eq!(
+        reopened
+            .as_presentation()
+            .expect("a presentation")
+            .slide_count(),
+        1
+    );
+
+    // The other path a caller may take: save-as adopts a new name.
+    let copy = directory.path().join("copy.pptx");
+    session.save_as(&copy).expect("the copy is written");
+    assert_eq!(session.path(), copy.as_path());
+    assert_eq!(
+        shape_texts(&Session::open(&copy).expect("the copy opens")),
+        vec!["Edited title".to_owned()]
+    );
+}
+
+#[test]
+fn new_docx_export_is_word_only_and_creates_nothing_otherwise() {
+    let directory = TempDir::new().expect("a temporary directory");
+    let sheet_path = write_file(directory.path(), "no-export.xlsx", &sheet_package("42"));
+    let deck_path = write_file(directory.path(), "no-export.pptx", &deck_package());
 
     for (path, format) in [
         (&sheet_path, DocumentFormat::Spreadsheet),
         (&deck_path, DocumentFormat::Presentation),
     ] {
-        let mut session = Session::open(path).expect("the package opens");
-        assert_eq!(session.format(), format);
-
-        session.mark_modified();
-        assert!(session.is_modified());
-        assert_eq!(
-            session.state(),
-            DocumentState::Modified,
-            "the state is explicit for read-only families too"
-        );
-
-        let destination = directory.path().join("never-written.bin");
-        let error = session.save().expect_err("saving is not implemented");
+        let session = Session::open(path).expect("the package opens");
+        let destination = directory.path().join("never-written.docx");
+        let error = session
+            .save_as_new_docx(&destination)
+            .expect_err("a body-only DOCX export is word-only");
         match &error {
             SessionError::UnsupportedSave {
                 format: reported,
                 reason,
             } => {
                 assert_eq!(*reported, format);
-                assert!(reason.contains("read-only"), "{reason}");
+                assert!(reason.contains("word-processing session"), "{reason}");
             }
-            other => panic!("expected an unsupported save, got {other:?}"),
+            other => panic!("expected an unsupported export, got {other:?}"),
         }
-
-        assert!(matches!(
-            session.save_as(&destination),
-            Err(SessionError::UnsupportedSave { .. })
-        ));
-        assert!(matches!(
-            session.save_as_new_docx(&destination),
-            Err(SessionError::UnsupportedSave { .. })
-        ));
-        assert!(matches!(
-            session.revert(),
-            Err(SessionError::UnsupportedSave { .. })
-        ));
         assert!(!destination.exists(), "the destination was not touched");
-        assert!(session.is_modified());
-        assert_eq!(
-            session.save_state(),
-            &tiangong_session::SaveState::NotSaved,
-            "a refused save is not a failed save attempt"
-        );
-
-        session.mark_saved();
-        assert!(!session.is_modified());
-        assert!(session.save_state().is_saved());
+        assert_eq!(session.save_state(), &tiangong_session::SaveState::NotSaved);
     }
+}
+
+#[test]
+fn revert_discards_spreadsheet_and_presentation_edits() {
+    let directory = TempDir::new().expect("a temporary directory");
+    let sheet_path = write_file(directory.path(), "revert.xlsx", &sheet_package("42"));
+    let deck_path = write_file(directory.path(), "revert.pptx", &deck_package());
+
+    let mut sheet = Session::open(&sheet_path).expect("the workbook opens");
+    sheet
+        .as_spreadsheet_mut()
+        .expect("a spreadsheet session")
+        .sheet_mut("Data")
+        .expect("the sheet is editable")
+        .set_cell_a1("A1", CellInput::Text("unsaved".to_owned()))
+        .expect("the cell accepts text");
+    sheet.mark_modified();
+    sheet.revert().expect("the reload succeeds");
+    assert_eq!(cell_text(&sheet, "Data", 0, 0), "42");
+    assert_eq!(sheet.state(), DocumentState::Clean);
+    assert_eq!(sheet.save_state(), &tiangong_session::SaveState::NotSaved);
+
+    let mut deck = Session::open(&deck_path).expect("the deck opens");
+    deck.as_presentation_mut()
+        .expect("a presentation session")
+        .replace_text_in_shape(0, "2", "Deck title", "Unsaved title")
+        .expect("the shape is editable");
+    deck.mark_modified();
+    deck.revert().expect("the reload succeeds");
+    assert_eq!(shape_texts(&deck), vec!["Deck title".to_owned()]);
+    assert!(!deck.is_modified());
+
+    // A failed reload keeps the edits and the state.
+    deck.as_presentation_mut()
+        .expect("a presentation session")
+        .replace_text_in_shape(0, "2", "Deck title", "Kept title")
+        .expect("the shape is editable");
+    deck.mark_modified();
+    fs::remove_file(&deck_path).expect("the source is removed");
+    let error = deck.revert().expect_err("the source is gone");
+    assert!(matches!(error, SessionError::Io(_)), "{error:?}");
+    assert_eq!(shape_texts(&deck), vec!["Kept title".to_owned()]);
+    assert!(deck.is_modified());
+}
+
+#[test]
+fn mark_and_save_state_helpers_work_for_every_family() {
+    let directory = TempDir::new().expect("a temporary directory");
+    let sheet_path = write_file(directory.path(), "state.xlsx", &sheet_package("42"));
+    let mut session = Session::open(&sheet_path).expect("the workbook opens");
+
+    session.mark_modified();
+    assert!(session.is_modified());
+    assert_eq!(session.state(), DocumentState::Modified);
+    assert_eq!(
+        session.save_state(),
+        &tiangong_session::SaveState::NotSaved,
+        "an edit is not a save attempt"
+    );
+
+    session.mark_saved();
+    assert!(!session.is_modified());
+    assert!(session.save_state().is_saved());
 }
 
 #[test]
@@ -861,7 +1126,8 @@ fn revert_reloads_the_word_document_from_disk() {
     assert!(append_and_commit(&mut session, 14, "!"));
     assert!(session.is_modified());
     fs::remove_file(&path).expect("the source is removed");
-    assert!(matches!(session.revert(), Err(SessionError::Import { .. })));
+    let error = session.revert().expect_err("the source is gone");
+    assert!(matches!(error, SessionError::Io(_)), "{error:?}");
     assert_eq!(word_texts(&session), vec!["Original saved!".to_owned()]);
     assert!(session.is_modified());
 }
@@ -947,14 +1213,14 @@ fn autosave_policy_decisions_and_recovery_copies() {
     assert!(!policy.should_autosave(&session, Duration::from_secs(29)));
     assert!(policy.should_autosave(&session, Duration::from_secs(30)));
 
-    // A read-only family is never autosaved, even when it is marked modified.
+    // Every editable family is autosaved, including a spreadsheet.
     let sheet_path = write_file(directory.path(), "auto.xlsx", &sheet_package("42"));
     let mut sheet = Session::open(&sheet_path).expect("the sheet opens");
     sheet.mark_modified();
-    assert!(!policy.should_autosave(&sheet, Duration::from_secs(60)));
+    assert!(policy.should_autosave(&sheet, Duration::from_secs(60)));
     let unchecked = AutosavePolicy::new(Duration::from_secs(0)).without_modification_check();
     assert!(!unchecked.checks_modification());
-    assert!(!unchecked.should_autosave(&sheet, Duration::from_secs(0)));
+    assert!(unchecked.should_autosave(&sheet, Duration::from_secs(0)));
     assert!(unchecked.should_autosave(&session, Duration::from_secs(0)));
 
     // Skip does nothing.
@@ -1128,11 +1394,13 @@ fn the_synthetic_packages_import_with_the_expected_content() {
         session
             .as_presentation()
             .expect("a presentation")
+            .source()
             .presentation()
             .slides()
             .len(),
         1
     );
+    assert_eq!(shape_texts(&session), vec!["Deck title".to_owned()]);
 }
 
 #[test]

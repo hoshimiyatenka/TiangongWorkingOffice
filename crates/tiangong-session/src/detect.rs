@@ -10,11 +10,10 @@ use std::fmt;
 use std::io::Cursor;
 use std::path::Path;
 
-use tiangong_docx::{DocxError, import_docx};
-use tiangong_pptx::{PptxError, import_pptx};
-use tiangong_xlsx::{XlsxError, import_xlsx};
+use tiangong_docx::{DocxError, ImportedDocx, import_docx};
+use tiangong_pptx::{ImportedPptx, PptxError, import_pptx};
+use tiangong_xlsx::{ImportedXlsx, XlsxError, import_xlsx};
 
-use crate::document::SessionDocument;
 use crate::error::FormatDetectError;
 
 /// The document family a session holds.
@@ -52,11 +51,14 @@ impl DocumentFormat {
 
     /// Returns whether this tranche can write this family.
     ///
-    /// Only [`DocumentFormat::Word`] has a writer; the spreadsheet and
-    /// presentation importers are read-only.
+    /// All three families have a fidelity writer: DOCX through the import, XLSX
+    /// through [`tiangong_xlsx::EditableWorkbook`] and PPTX through
+    /// [`tiangong_pptx::PptxEditor`]. The method is kept because a caller
+    /// chooses a save policy with it, and because a future read-only family must
+    /// not be silently assumed writable.
     #[must_use]
     pub const fn is_writable(self) -> bool {
-        matches!(self, Self::Word)
+        true
     }
 
     /// Maps an OOXML file extension to its family, case-insensitively.
@@ -309,7 +311,18 @@ fn evidence_for(format: DocumentFormat, extension: Option<&str>) -> FormatEviden
 /// so the caller can reuse the import instead of parsing the same bytes twice.
 pub(crate) struct Observation {
     pub(crate) format: DocumentFormat,
-    pub(crate) document: Option<SessionDocument>,
+    pub(crate) document: Option<ImportedDocument>,
+}
+
+/// One family's import, exactly as the probe produced it.
+///
+/// This stays private to the crate because a session wraps every variant in its
+/// editable type; the enum exists only to carry the probe result to
+/// [`crate::Session::open`] without a second read of the file.
+pub(crate) enum ImportedDocument {
+    Word(ImportedDocx),
+    Spreadsheet(Box<ImportedXlsx>),
+    Presentation(Box<ImportedPptx>),
 }
 
 /// Classifies a package by asking the three importers in a fixed order.
@@ -333,7 +346,7 @@ pub(crate) fn observe(bytes: &[u8]) -> Result<Observation, FormatDetectError> {
         Ok(document) => {
             return Ok(Observation {
                 format: DocumentFormat::Word,
-                document: Some(SessionDocument::Word(document)),
+                document: Some(ImportedDocument::Word(document)),
             });
         }
         Err(DocxError::UnsupportedContentType(content_type)) => {
@@ -345,7 +358,7 @@ pub(crate) fn observe(bytes: &[u8]) -> Result<Observation, FormatDetectError> {
         Ok(workbook) => {
             return Ok(Observation {
                 format: DocumentFormat::Spreadsheet,
-                document: Some(SessionDocument::Spreadsheet(workbook)),
+                document: Some(ImportedDocument::Spreadsheet(Box::new(workbook))),
             });
         }
         Err(XlsxError::UnsupportedContentType(content_type)) => {
@@ -357,7 +370,7 @@ pub(crate) fn observe(bytes: &[u8]) -> Result<Observation, FormatDetectError> {
         Ok(presentation) => {
             return Ok(Observation {
                 format: DocumentFormat::Presentation,
-                document: Some(SessionDocument::Presentation(presentation)),
+                document: Some(ImportedDocument::Presentation(Box::new(presentation))),
             });
         }
         Err(PptxError::UnsupportedContentType(content_type)) => {

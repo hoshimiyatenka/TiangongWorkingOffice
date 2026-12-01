@@ -11,7 +11,7 @@ use std::io;
 use std::path::PathBuf;
 
 use tiangong_docx::DocxError;
-use tiangong_pptx::PptxError;
+use tiangong_pptx::{PptxEditError, PptxError};
 use tiangong_xlsx::XlsxError;
 
 use crate::detect::{DocumentFormat, LegacyFormat};
@@ -30,6 +30,14 @@ pub enum FormatError {
     Spreadsheet(XlsxError),
     /// A `tiangong-pptx` operation failed.
     Presentation(PptxError),
+    /// A `tiangong-pptx` editor operation failed.
+    ///
+    /// The editor reports the failures of its own edits and of its atomic
+    /// writer — a refused edit, a missing parent directory, a rejected
+    /// replacement image — which have no [`PptxError`] equivalent. Opening a
+    /// presentation through the editor can also produce this variant, because
+    /// the editor validates the package as a writer would.
+    PresentationEdit(PptxEditError),
 }
 
 impl FormatError {
@@ -39,7 +47,7 @@ impl FormatError {
         match self {
             Self::Word(_) => DocumentFormat::Word,
             Self::Spreadsheet(_) => DocumentFormat::Spreadsheet,
-            Self::Presentation(_) => DocumentFormat::Presentation,
+            Self::Presentation(_) | Self::PresentationEdit(_) => DocumentFormat::Presentation,
         }
     }
 }
@@ -50,6 +58,7 @@ impl fmt::Display for FormatError {
             Self::Word(error) => error.fmt(formatter),
             Self::Spreadsheet(error) => error.fmt(formatter),
             Self::Presentation(error) => error.fmt(formatter),
+            Self::PresentationEdit(error) => error.fmt(formatter),
         }
     }
 }
@@ -60,6 +69,7 @@ impl std::error::Error for FormatError {
             Self::Word(error) => Some(error),
             Self::Spreadsheet(error) => Some(error),
             Self::Presentation(error) => Some(error),
+            Self::PresentationEdit(error) => Some(error),
         }
     }
 }

@@ -10,28 +10,36 @@ use std::fmt;
 use std::time::SystemTime;
 
 use tiangong_docx::ImportedDocx;
-use tiangong_pptx::ImportedPptx;
-use tiangong_xlsx::ImportedXlsx;
+use tiangong_pptx::PptxEditor;
+use tiangong_xlsx::EditableWorkbook;
 
 use crate::detect::DocumentFormat;
 use crate::error::SessionWarning;
 
-/// The imported document a session holds.
+/// The editable document a session holds.
 ///
-/// The variant is decided by the package content, never by the file extension.
+/// Every variant carries the format crate's editable type, so an edit made
+/// through [`SessionDocument::as_spreadsheet_mut`] or
+/// [`SessionDocument::as_presentation_mut`] is what the session's next save
+/// writes; there is no second copy that could go stale. The variant is decided
+/// by the package content, never by the file extension.
+///
+/// The DOCX variant is the import itself because [`ImportedDocx`] is already
+/// the editable DOCX type; the spreadsheet and presentation crates separate
+/// their read-only import from an editor, so those variants hold the editor.
 // A session owns exactly one document, so the enum is never stored in bulk and is
 // moved at most a few times per session; boxing each variant would add an
 // allocation to every accessor to save a few hundred bytes.
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum SessionDocument {
     /// An editable DOCX import with its fidelity package snapshot.
     Word(ImportedDocx),
-    /// A read-only XLSX import with its package snapshot.
-    Spreadsheet(ImportedXlsx),
-    /// A read-only PPTX import with its package snapshot.
-    Presentation(ImportedPptx),
+    /// An editable XLSX workbook with its package snapshot and edit trail.
+    Spreadsheet(EditableWorkbook),
+    /// An editable PPTX presentation with its package snapshot and edit trail.
+    Presentation(PptxEditor),
 }
 
 impl SessionDocument {
@@ -54,18 +62,47 @@ impl SessionDocument {
         }
     }
 
-    /// Borrows the XLSX import, if this is a spreadsheet.
+    /// Borrows the XLSX workbook, if this is a spreadsheet.
+    ///
+    /// The return type is the editable workbook, whose [`EditableWorkbook::workbook`]
+    /// view is the model the read-only importer used to expose.
     #[must_use]
-    pub fn as_spreadsheet(&self) -> Option<&ImportedXlsx> {
+    pub fn as_spreadsheet(&self) -> Option<&EditableWorkbook> {
         match self {
             Self::Spreadsheet(workbook) => Some(workbook),
             _ => None,
         }
     }
 
-    /// Borrows the PPTX import, if this is a presentation.
+    /// Borrows the XLSX workbook for editing, if this is a spreadsheet.
+    ///
+    /// The edit is not marked modified by itself: call
+    /// [`crate::Session::mark_modified`] when the edit is done. A cancelled
+    /// edit needs no rollback because it never left the in-memory workbook.
+    pub fn as_spreadsheet_mut(&mut self) -> Option<&mut EditableWorkbook> {
+        match self {
+            Self::Spreadsheet(workbook) => Some(workbook),
+            _ => None,
+        }
+    }
+
+    /// Borrows the PPTX presentation, if this is a presentation.
+    ///
+    /// The return type is the editable editor; [`PptxEditor::source`] is the
+    /// import it was built from.
     #[must_use]
-    pub fn as_presentation(&self) -> Option<&ImportedPptx> {
+    pub fn as_presentation(&self) -> Option<&PptxEditor> {
+        match self {
+            Self::Presentation(presentation) => Some(presentation),
+            _ => None,
+        }
+    }
+
+    /// Borrows the PPTX presentation for editing, if this is a presentation.
+    ///
+    /// The edit is not marked modified by itself: call
+    /// [`crate::Session::mark_modified`] when the edit is done.
+    pub fn as_presentation_mut(&mut self) -> Option<&mut PptxEditor> {
         match self {
             Self::Presentation(presentation) => Some(presentation),
             _ => None,
@@ -82,20 +119,20 @@ impl SessionDocument {
         }
     }
 
-    /// Consumes the value and returns the XLSX import, if this is a
+    /// Consumes the value and returns the XLSX workbook, if this is a
     /// spreadsheet.
     #[must_use]
-    pub fn into_spreadsheet(self) -> Option<ImportedXlsx> {
+    pub fn into_spreadsheet(self) -> Option<EditableWorkbook> {
         match self {
             Self::Spreadsheet(workbook) => Some(workbook),
             _ => None,
         }
     }
 
-    /// Consumes the value and returns the PPTX import, if this is a
+    /// Consumes the value and returns the PPTX presentation, if this is a
     /// presentation.
     #[must_use]
-    pub fn into_presentation(self) -> Option<ImportedPptx> {
+    pub fn into_presentation(self) -> Option<PptxEditor> {
         match self {
             Self::Presentation(presentation) => Some(presentation),
             _ => None,

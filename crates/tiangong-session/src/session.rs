@@ -12,13 +12,14 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use tiangong_docx::{Editor, ImportedDocx, import_docx, import_docx_file};
-use tiangong_pptx::{ImportedPptx, import_pptx};
-use tiangong_xlsx::{ImportedXlsx, import_xlsx};
+use tiangong_docx::{Editor, ImportedDocx, import_docx};
+use tiangong_pptx::{PptxEditError, PptxEditor, import_pptx};
+use tiangong_xlsx::{EditableWorkbook, import_xlsx};
 
 use crate::autosave::{AutosaveDecision, AutosaveOutcome};
 use crate::detect::{
-    DetectedFormat, DocumentFormat, FormatEvidence, LegacyFormat, extension_of, legacy_of, observe,
+    DetectedFormat, DocumentFormat, FormatEvidence, ImportedDocument, LegacyFormat, extension_of,
+    legacy_of, observe,
 };
 use crate::document::{DocumentState, SaveState, SessionDocument};
 use crate::error::{FormatDetectError, FormatError, SessionError, SessionWarning};
@@ -73,7 +74,7 @@ impl Session {
         let observed = observe(&bytes).map_err(SessionError::Detect)?;
         let format = observed.format;
         let document = match observed.document {
-            Some(document) => document,
+            Some(imported) => document_from_import(imported)?,
             None => import_bytes(format, &bytes)?,
         };
         Ok(Self {
@@ -132,23 +133,51 @@ impl Session {
         self.document.as_word()
     }
 
-    /// Borrows the XLSX import, if this is a spreadsheet session.
+    /// Borrows the XLSX workbook, if this is a spreadsheet session.
+    ///
+    /// The workbook is the editable one: [`EditableWorkbook::workbook`] is the
+    /// read-only model, and [`Session::as_spreadsheet_mut`] is how a caller
+    /// edits it before saving.
     #[must_use]
-    pub fn as_spreadsheet(&self) -> Option<&ImportedXlsx> {
+    pub fn as_spreadsheet(&self) -> Option<&EditableWorkbook> {
         self.document.as_spreadsheet()
     }
 
-    /// Borrows the PPTX import, if this is a presentation session.
+    /// Borrows the XLSX workbook for editing, if this is a spreadsheet session.
+    ///
+    /// The session does not mark itself modified: call
+    /// [`Session::mark_modified`] once the edit is done, then [`Session::save`].
+    /// The edit lives in the session's workbook, so the next save writes it.
+    pub fn as_spreadsheet_mut(&mut self) -> Option<&mut EditableWorkbook> {
+        self.document.as_spreadsheet_mut()
+    }
+
+    /// Borrows the PPTX presentation, if this is a presentation session.
+    ///
+    /// The presentation is the editable editor: [`PptxEditor::source`] is the
+    /// import, and [`Session::as_presentation_mut`] is how a caller edits it
+    /// before saving.
     #[must_use]
-    pub fn as_presentation(&self) -> Option<&ImportedPptx> {
+    pub fn as_presentation(&self) -> Option<&PptxEditor> {
         self.document.as_presentation()
+    }
+
+    /// Borrows the PPTX presentation for editing, if this is a presentation
+    /// session.
+    ///
+    /// The session does not mark itself modified: call
+    /// [`Session::mark_modified`] once the edit is done, then [`Session::save`].
+    pub fn as_presentation_mut(&mut self) -> Option<&mut PptxEditor> {
+        self.document.as_presentation_mut()
     }
 
     /// Returns the unified warnings of this session.
     ///
     /// The list starts with the extension/content disagreement, when there is
-    /// one, and continues with the import warnings of the current document. It
-    /// is rebuilt on every call.
+    /// one, and continues with the warnings the current document retains. A
+    /// spreadsheet session reports the import warnings of its workbook; a
+    /// presentation session reports the import warnings of its editor plus the
+    /// editor's read-only-scope notice. It is rebuilt on every call.
     #[must_use]
     pub fn warnings(&self) -> Vec<SessionWarning> {
         let mut warnings = Vec::new();
@@ -248,23 +277,22 @@ impl Session {
         true
     }
 
-    /// Saves to the source path: a fidelity copy for a word document.
+    /// Saves to the source path with the format's fidelity writer.
     ///
-    /// The DOCX writer writes a temporary file next to the destination, verifies
-    /// it and only then replaces the destination, so a failure leaves the
-    /// previous file byte-identical and a retry is safe. On success the document
-    /// becomes clean and [`SaveState::Saved`] is recorded.
+    /// The DOCX, XLSX and PPTX writers share one strategy: the payload is built
+    /// from the in-memory snapshot and edit trail, written to a temporary file
+    /// next to the destination, verified and only then moved over the
+    /// destination. A failure therefore leaves the previous file byte-identical
+    /// and a retry is safe. On success the document becomes clean and
+    /// [`SaveState::Saved`] is recorded.
     ///
     /// The session path is validated like a save-as destination: when its
     /// extension names another Office family — a word document opened from
     /// `report.xlsx`, which detection allowed because the content is
     /// authoritative — the save is refused with
-    /// [`SessionError::ExtensionMismatch`] rather than writing a DOCX package
-    /// under a name that contradicts it. [`Session::save_as`] with a matching
-    /// name is the remedy, and [`Session::warnings`] says so up front.
-    ///
-    /// A spreadsheet or presentation session returns
-    /// [`SessionError::UnsupportedSave`] without touching the file.
+    /// [`SessionError::ExtensionMismatch`] rather than writing a package under a
+    /// name that contradicts it. [`Session::save_as`] with a matching name is the
+    /// remedy, and [`Session::warnings`] says so up front.
     pub fn save(&mut self) -> Result<(), SessionError> {
         let destination = self.path.clone();
         self.save_fidelity(destination, true)
@@ -277,9 +305,6 @@ impl Session {
     /// is refused with [`SessionError::ExtensionMismatch`] before anything is
     /// written; a path without an extension, or with an extension this crate does
     /// not map, is accepted.
-    ///
-    /// A spreadsheet or presentation session returns
-    /// [`SessionError::UnsupportedSave`] without touching the destination.
     pub fn save_as(&mut self, path: impl AsRef<Path>) -> Result<(), SessionError> {
         self.save_fidelity(path.as_ref().to_path_buf(), true)
     }
@@ -295,43 +320,42 @@ impl Session {
     /// state, because the session's fidelity snapshot still describes the
     /// original package; the `&self` receiver enforces that. A failure is
     /// reported to the caller and recorded nowhere else.
+    ///
+    /// Only a word session has this export. A spreadsheet or presentation
+    /// session returns [`SessionError::UnsupportedSave`] before the destination
+    /// is touched: a body-only DOCX of a workbook or deck would be a format
+    /// conversion this crate does not perform.
     pub fn save_as_new_docx(&self, path: impl AsRef<Path>) -> Result<(), SessionError> {
         let destination = path.as_ref();
-        self.require_writable()?;
-        self.check_destination(destination)?;
-        let result = match &self.document {
-            SessionDocument::Word(document) => document.write_as_new_docx(destination),
-            _ => return Err(unsupported_save(self.format())),
+        let document = match &self.document {
+            SessionDocument::Word(document) => document,
+            _ => return Err(unsupported_new_docx(self.format())),
         };
-        result.map_err(|error| SessionError::Save {
-            format: DocumentFormat::Word,
-            path: destination.to_path_buf(),
-            source: FormatError::Word(error),
-        })
+        self.check_destination(destination)?;
+        document
+            .write_as_new_docx(destination)
+            .map_err(|error| SessionError::Save {
+                format: DocumentFormat::Word,
+                path: destination.to_path_buf(),
+                source: FormatError::Word(error),
+            })
     }
 
-    /// Reloads the word document from the session's source path.
+    /// Reloads the document from the session's source path.
     ///
-    /// The import replaces the in-memory document, so the session returns to the
-    /// freshly opened state: clean, with [`SaveState::NotSaved`]. A failed reload
-    /// leaves the current document and both state values untouched.
+    /// The document is imported afresh from [`Session::path`] with no reliance
+    /// on the in-memory edit trail, so every unsaved edit is discarded and the
+    /// session returns to the freshly opened state: clean, with
+    /// [`SaveState::NotSaved`]. Word, spreadsheet and presentation sessions all
+    /// reload through the same open pipeline, including format detection.
     ///
-    /// Only a word session can revert. The read-only families cannot be modified,
-    /// so there is nothing to revert and the call returns
-    /// [`SessionError::UnsupportedSave`].
+    /// A failed reload — the source path was deleted, or no longer holds a
+    /// readable package — leaves the current document and both state values
+    /// untouched, so the caller keeps its edits and can retry or save elsewhere.
     pub fn revert(&mut self) -> Result<(), SessionError> {
-        if self.format() != DocumentFormat::Word {
-            return Err(SessionError::UnsupportedSave {
-                format: self.format(),
-                reason: "revert reloads the editable word document from its source path, and this read-only format cannot be modified, so there is nothing to revert"
-                    .to_owned(),
-            });
-        }
-        let imported = import_docx_file(&self.path).map_err(|error| SessionError::Import {
-            format: DocumentFormat::Word,
-            source: FormatError::Word(error),
-        })?;
-        self.document = SessionDocument::Word(imported);
+        let reloaded = Self::open(&self.path)?;
+        self.document = reloaded.document;
+        self.detected = reloaded.detected;
         self.state = DocumentState::Clean;
         self.save_state = SaveState::NotSaved;
         Ok(())
@@ -371,17 +395,27 @@ impl Session {
 
     /// Writes the fidelity copy and applies the state transitions.
     ///
-    /// `adopt` selects save semantics: `true` for [`Session::save`] and
-    /// [`Session::save_as`], which move the source path, clear the modified flag
-    /// and record [`SaveState::Saved`]; `false` for a recovery copy, which changes
-    /// nothing on success. Every failure records [`SaveState::Failed`] and leaves
-    /// the destination untouched, because the DOCX writer is atomic.
+    /// The format decides the writer: [`ImportedDocx`],
+    /// [`EditableWorkbook`] and [`PptxEditor`] each expose the same atomic
+    /// `write_fidelity_copy_file`. `adopt` selects save semantics: `true` for
+    /// [`Session::save`] and [`Session::save_as`], which move the source path,
+    /// clear the modified flag and record [`SaveState::Saved`]; `false` for a
+    /// recovery copy, which changes nothing on success. Every failure records
+    /// [`SaveState::Failed`] and leaves the destination untouched, because every
+    /// writer is atomic.
     fn save_fidelity(&mut self, destination: PathBuf, adopt: bool) -> Result<(), SessionError> {
-        self.require_writable()?;
         self.check_destination(&destination)?;
+        let format = self.format();
         let result = match &self.document {
-            SessionDocument::Word(document) => document.write_fidelity_copy_file(&destination),
-            _ => return Err(unsupported_save(self.format())),
+            SessionDocument::Word(document) => document
+                .write_fidelity_copy_file(&destination)
+                .map_err(FormatError::Word),
+            SessionDocument::Spreadsheet(workbook) => workbook
+                .write_fidelity_copy_file(&destination)
+                .map_err(FormatError::Spreadsheet),
+            SessionDocument::Presentation(presentation) => presentation
+                .write_fidelity_copy_file(&destination)
+                .map_err(FormatError::PresentationEdit),
         };
         match result {
             Ok(()) => {
@@ -399,20 +433,11 @@ impl Session {
                     message: error.to_string(),
                 };
                 Err(SessionError::Save {
-                    format: DocumentFormat::Word,
+                    format,
                     path: destination,
-                    source: FormatError::Word(error),
+                    source: error,
                 })
             }
-        }
-    }
-
-    /// Rejects a family without a writer before any filesystem change.
-    fn require_writable(&self) -> Result<(), SessionError> {
-        if self.format().is_writable() {
-            Ok(())
-        } else {
-            Err(unsupported_save(self.format()))
         }
     }
 
@@ -443,6 +468,34 @@ impl Session {
     }
 }
 
+/// Wraps an import the detection probe already produced, without a second read.
+///
+/// The DOCX import is its own editable type. The other two crates separate a
+/// read-only import from an editor, so the import is handed to the editor here:
+/// [`EditableWorkbook::from_import`] takes ownership without copying, and the
+/// presentation editor is built from the import's package snapshot.
+fn document_from_import(imported: ImportedDocument) -> Result<SessionDocument, SessionError> {
+    match imported {
+        ImportedDocument::Word(document) => Ok(SessionDocument::Word(document)),
+        ImportedDocument::Spreadsheet(workbook) => Ok(SessionDocument::Spreadsheet(
+            EditableWorkbook::from_import(*workbook),
+        )),
+        ImportedDocument::Presentation(presentation) => editor_from_import(*presentation),
+    }
+}
+
+/// Builds the editable presentation over an already imported package.
+fn editor_from_import(
+    imported: tiangong_pptx::ImportedPptx,
+) -> Result<SessionDocument, SessionError> {
+    PptxEditor::open(imported)
+        .map(SessionDocument::Presentation)
+        .map_err(|error: PptxEditError| SessionError::Import {
+            format: DocumentFormat::Presentation,
+            source: FormatError::PresentationEdit(error),
+        })
+}
+
 /// Imports already-read bytes for a family detected without an accepted import.
 fn import_bytes(format: DocumentFormat, bytes: &[u8]) -> Result<SessionDocument, SessionError> {
     match format {
@@ -453,31 +506,31 @@ fn import_bytes(format: DocumentFormat, bytes: &[u8]) -> Result<SessionDocument,
                 source: FormatError::Word(error),
             }),
         DocumentFormat::Spreadsheet => import_xlsx(Cursor::new(bytes))
-            .map(SessionDocument::Spreadsheet)
+            .map(|workbook| SessionDocument::Spreadsheet(EditableWorkbook::from_import(workbook)))
             .map_err(|error| SessionError::Import {
                 format,
                 source: FormatError::Spreadsheet(error),
             }),
         DocumentFormat::Presentation => import_pptx(Cursor::new(bytes))
-            .map(SessionDocument::Presentation)
             .map_err(|error| SessionError::Import {
                 format,
                 source: FormatError::Presentation(error),
-            }),
+            })
+            .and_then(editor_from_import),
     }
 }
 
-/// The error for a family this tranche cannot write.
-fn unsupported_save(format: DocumentFormat) -> SessionError {
+/// The error for a new-DOCX export from a non-word session.
+fn unsupported_new_docx(format: DocumentFormat) -> SessionError {
     let reason = match format {
         DocumentFormat::Word => {
-            "the word document has a fidelity writer, so this error is not produced for it"
+            "the word document has a body-only export, so this error is not produced for it"
         }
         DocumentFormat::Spreadsheet => {
-            "the XLSX importer is read-only in this tranche and no workbook writer exists yet, so the destination was not touched"
+            "a new body-only DOCX can only be written from a word-processing session; save this spreadsheet with save() or save_as() to keep its own package, or export it as XLSX"
         }
         DocumentFormat::Presentation => {
-            "the PPTX importer is read-only in this tranche and no presentation writer exists yet, so the destination was not touched"
+            "a new body-only DOCX can only be written from a word-processing session; save this presentation with save() or save_as() to keep its own package, or export it as PPTX"
         }
     };
     SessionError::UnsupportedSave {

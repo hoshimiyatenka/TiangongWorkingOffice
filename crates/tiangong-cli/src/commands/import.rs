@@ -18,8 +18,9 @@
 //!
 //! This is a text export, **not** a format converter: styles, tables, images,
 //! numbering, formulas as formulas, notes and every other structure are reduced
-//! to their text or dropped. The DOCX writer is the only writer this build has,
-//! so a legacy binary or unknown input fails instead of producing something.
+//! to their text or dropped. The output is always a new minimal DOCX, whichever
+//! input family was read, so a legacy binary or unknown input fails instead of
+//! producing something.
 
 use tiangong_docx::{Document, Paragraph, TextRun, write_new_docx_file};
 use tiangong_pptx::Shape;
@@ -108,7 +109,7 @@ fn presentation_dump(session: &Session) -> Result<Document, Failure> {
         Failure::command("the session reports a presentation but holds no presentation document")
     })?;
     let mut lines = Vec::new();
-    for slide in imported.presentation().slides() {
+    for slide in imported.source().presentation().slides() {
         lines.push(format!("[Slide {}]", slide.index() + 1));
         collect_shape_text(slide.shapes(), &mut lines);
     }

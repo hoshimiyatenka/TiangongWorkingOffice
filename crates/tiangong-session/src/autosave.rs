@@ -39,7 +39,7 @@ pub enum AutosaveDecision {
 /// The implementation inspects the session — typically `is_modified()`,
 /// `save_state()` and the elapsed time it tracks itself — and returns what to do.
 /// A decision is a suggestion: [`crate::Session::apply_autosave`] validates it and
-/// reports the result, so a hook cannot save a read-only format by accident.
+/// reports the result, so a hook cannot silently save a family without a writer.
 pub trait AutoSaveHook {
     /// Called on each frontend tick.
     fn on_tick(&mut self, session: &Session) -> AutosaveDecision;
@@ -120,8 +120,8 @@ impl AutosavePolicy {
     /// Returns whether an autosave should happen now.
     ///
     /// True when the elapsed time is at least the interval, the session's format
-    /// has a writer, and — unless the check is disabled — the document is
-    /// modified.
+    /// has a writer (all three families do in this build), and — unless the
+    /// check is disabled — the document is modified.
     #[must_use]
     pub fn should_autosave(&self, session: &Session, elapsed: Duration) -> bool {
         elapsed >= self.interval

@@ -3,6 +3,8 @@
 - Status: complete
 - Branch: `wf/m-session`
 - Baseline: `43a2a71`
+- Extended by: `wf/backend-session-save` — editable XLSX/PPTX sessions, save and
+  revert for all three families
 - Crate: `crates/tiangong-session` (new workspace member)
 
 ## Problem
@@ -24,7 +26,8 @@ In scope:
 
 - format detection from the extension and from the package content, with an
   explicit policy for a disagreement;
-- an open session per file, with typed access to the imported document;
+- an open session per file, with typed access to the editable document of every
+  family;
 - document state (`Clean`/`Modified`) and save state (`NotSaved`/`Saved`/`Failed`);
 - save, save-as, minimal-body export and revert, with a documented policy per
   format;
@@ -35,7 +38,10 @@ In scope:
 
 Out of scope, deliberately:
 
-- any writer for XLSX or PPTX (the importers are read-only in this workspace);
+- a new XLSX or PPTX writer inside this crate: the session delegates to the
+  fidelity writers of `tiangong-xlsx` and `tiangong-pptx`;
+- a format converter: `save_as_new_docx` stays a DOCX-only body export and never
+  turns a workbook or a deck into a DOCX;
 - any UI, window, dialog or file picker;
 - persistence of the recent-file list, settings or recovery files beyond the
   paths the caller passes in;
@@ -61,8 +67,9 @@ Session:
 
 - `Session::open(path) -> Result<Session, SessionError>`;
 - `detected()`, `format()`, `path()`, `document()`, `warnings()`;
-- `as_word()`, `as_spreadsheet()`, `as_presentation()`, `into_document()`,
-  `into_word()`;
+- `as_word()`, `into_word()`, `into_document()`;
+- `as_spreadsheet()`, `as_spreadsheet_mut()`, `as_presentation()`,
+  `as_presentation_mut()`;
 - `state()`, `is_modified()`, `mark_modified()`, `mark_saved()`, `save_state()`;
 - `word_editor() -> Option<Editor>`, `commit_word_editor(editor) -> bool`;
 - `save()`, `save_as(path)`, `save_as_new_docx(path)`, `revert()`;
@@ -70,9 +77,9 @@ Session:
 
 State and documents:
 
-- `SessionDocument { Word(ImportedDocx), Spreadsheet(ImportedXlsx),
-  Presentation(ImportedPptx) }` with `format()`, `as_*()`, `into_*()` and
-  `warnings()`;
+- `SessionDocument { Word(ImportedDocx), Spreadsheet(EditableWorkbook),
+  Presentation(PptxEditor) }` with `format()`, `as_*()`, `as_*_mut()`,
+  `into_*()` and `warnings()`;
 - `DocumentState { Clean, Modified }` with `is_modified()`, `is_clean()`;
 - `SaveState { NotSaved, Saved { at }, Failed { message } }` with `is_saved()`,
   `saved_at()`, `failure()`.
@@ -107,10 +114,37 @@ Errors and warnings:
   format, extension }, CorruptPackage { reason }, UnknownContentType {
   content_type } }`;
 - `FormatError { Word(DocxError), Spreadsheet(XlsxError),
-  Presentation(PptxError) }` with `format()`;
+  Presentation(PptxError), PresentationEdit(PptxEditError) }` with `format()`;
 - `SessionWarning` with `format()`, `message()`;
 - every error implements `Display` and `std::error::Error`, and `source()`
   exposes the format crate's typed error.
+
+## Compatibility
+
+This tranche is a deliberate breaking change for `tiangong-session` 0.1, taken
+before any frontend released against it:
+
+- `SessionDocument::Spreadsheet` now holds `EditableWorkbook` and
+  `Presentation` holds `PptxEditor`, because a session that kept the read-only
+  imports would have nowhere to put an edit that a later save must write.
+  `as_spreadsheet()` and `as_presentation()` therefore return the editable types.
+  A reader keeps the same calls for a workbook (`as_spreadsheet().workbook()`);
+  a presentation reader moves from `as_presentation().presentation()` to
+  `as_presentation().source().presentation()`, because the editor keeps its edits
+  as patched XML next to the untouched import.
+- `SessionDocument` no longer implements `Clone`, because `EditableWorkbook` does
+  not; the session never cloned it.
+- `FormatError` gains `PresentationEdit(PptxEditError)` for the editor's own
+  failures, which have no `PptxError` equivalent.
+- `DocumentFormat::is_writable()` returns `true` for all three families, and
+  `revert()` no longer returns `UnsupportedSave` for a non-word session.
+- A failed `revert()` on a deleted source path is now `SessionError::Io`
+  (`NotFound`) instead of the importer's wrapped error, because `revert()` runs
+  the same open pipeline as `Session::open`.
+
+The rationale is that 0.1 has no released consumer, and the alternative — a
+parallel editable document plus a snapshot — would have made every save choose
+between two sources of truth.
 
 ## Format detection policy
 
@@ -143,9 +177,9 @@ or renaming the file is a frontend decision this crate does not take.
 
 Two consequences are documented rather than hidden:
 
-- A `.docx` that contains a spreadsheet opens as a spreadsheet session. Its save
-  entry points return `UnsupportedSave`, so nothing is written under the word
-  name.
+- A `.docx` that contains a spreadsheet opens as a spreadsheet session. Its
+  in-place save is refused with `ExtensionMismatch`, so nothing is written under
+  the word name; `save_as` under an `.xlsx` name writes it.
 - A word package under a spreadsheet name opens as a word session, but an
   in-place save is refused with `ExtensionMismatch`: writing a DOCX package under
   a name that says "spreadsheet" would be a lie on disk. `save_as` under a
@@ -187,59 +221,70 @@ Clean / NotSaved ──────────────► (a failed open cr
       │      ▲
       │      └── save() / save_as() / mark_saved() ──► clean, Saved { at }
       │
-      │ edit + commit_word_editor
+      │ edit (word_editor + commit_word_editor,
+      │       as_spreadsheet_mut / as_presentation_mut + mark_modified)
       ▼
 Modified / NotSaved
       │
       ├── save() fails ────────────► Modified / Failed { message } (retryable)
       ├── apply_autosave(SaveTo) ──► Modified / unchanged (recovery copy)
-      └── revert() ────────────────► Clean / NotSaved (word only)
+      └── revert() ────────────────► Clean / NotSaved (every family)
 ```
 
 - `DocumentState` is explicit. It is set by `mark_modified()` or
   `commit_word_editor()`, never inferred from the model, because only the caller
-  knows whether its own edit path was a user edit or a background refresh.
+  knows whether its own edit path was a user edit or a background refresh. An
+  edit through `as_spreadsheet_mut()` or `as_presentation_mut()` is visible to
+  the next save immediately, but the session stays `Clean` until the caller says
+  otherwise.
 - `commit_word_editor()` compares the editor's document with the session's and
   returns `false` without touching the state when the text is identical, so an
   edit that was undone does not leave a session looking dirty.
 - `SaveState` tracks write attempts only: an edit never changes it, and a refused
-  save (`UnsupportedSave`, `ExtensionMismatch`) is not a failed attempt.
+  save (`ExtensionMismatch`) is not a failed attempt.
 - `Session::word_editor()` hands out an editor over a copy. Nothing is committed
-  until `commit_word_editor`, so a cancelled edit needs no rollback.
+  until `commit_word_editor`, so a cancelled edit needs no rollback. The
+  spreadsheet and presentation accessors edit the session's own value, so their
+  rollback is `revert()`.
 - `revert()` reloads from the session path and returns the session to the
   freshly-opened state: clean, and `SaveState::NotSaved`. A failed reload leaves
   the in-memory document and both state values untouched.
 
 ## Save policy per format
 
-| Operation | Word | Spreadsheet / Presentation |
-| --- | --- | --- |
-| `save()` | fidelity copy to the session path; refuses a path whose extension names another family; cleans, records `Saved` | `UnsupportedSave`, destination not touched |
-| `save_as(path)` | fidelity copy; adopts the path on success; refuses a foreign or legacy extension | `UnsupportedSave`, destination not touched |
-| `save_as_new_docx(path)` | new minimal body-only package; lossy export; no state change | `UnsupportedSave`, destination not touched |
-| `revert()` | re-imports the session path | `UnsupportedSave` |
-| autosave `Save` | same as `save()` | refused by `apply_autosave` |
-| autosave `SaveTo(path)` | fidelity copy to `path`; state unchanged | refused by `apply_autosave` |
+| Operation | Word | Spreadsheet | Presentation |
+| --- | --- | --- | --- |
+| `save()` | fidelity copy to the session path; refuses a path whose extension names another family; cleans, records `Saved` | same, via `EditableWorkbook::write_fidelity_copy_file` | same, via `PptxEditor::write_fidelity_copy_file` |
+| `save_as(path)` | fidelity copy; adopts the path on success; refuses a foreign or legacy extension | same | same |
+| `save_as_new_docx(path)` | new minimal body-only package; lossy export; no state change | `UnsupportedSave`, destination not touched | `UnsupportedSave`, destination not touched |
+| `revert()` | re-imports the session path | re-imports the session path | re-imports the session path |
+| autosave `Save` | same as `save()` | same as `save()` | same as `save()` |
+| autosave `SaveTo(path)` | fidelity copy to `path`; state unchanged | same | same |
 
-Word details: the default save is the fidelity copy
-(`ImportedDocx::write_fidelity_copy_file`), which copies the original package and
-rewrites only changed text nodes. That writer serializes into a unique temporary
-file next to the destination, re-opens and verifies the container and package
-metadata, and only then moves it over the destination with a backup fallback. A
-failed save therefore leaves the previous file byte-identical, and saving over the
-path the document was imported from is safe because the package is held in memory.
+Every fidelity writer shares one strategy: it copies the original package and
+rewrites only the parts an edit touched (DOCX text nodes, XLSX cells and
+structural parts, PPTX slide and presentation parts), serializes into a unique
+temporary file next to the destination, re-opens and verifies it, and only then
+moves it over the destination with a backup fallback. A failed save therefore
+leaves the previous file byte-identical, and saving over the path the document was
+imported from is safe because the package is held in memory.
+
+The session feeds the import that detection already performed into the editable
+type, so opening parses the file once. XLSX uses
+`EditableWorkbook::from_import`; PPTX uses `PptxEditor::open` on the import's
+package snapshot, because the PPTX crate exposes no from-import constructor and
+this tranche does not add one. The PPTX editor's warnings — the import warnings
+plus its documented read-only-scope notice — are what `Session::warnings()`
+reports for a presentation.
 
 `save_as_new_docx` is a different payload on the same file strategy. It is an
 export: the minimal package drops styles, tables, headers, footers and notes, so it
 is not a save of the session's fidelity data. It deliberately does not change the
 path, `DocumentState` or `SaveState`, and a failure is returned to the caller
-without being recorded as a save failure.
-
-Spreadsheet and presentation sessions have no writer in this tranche. Every write
-entry point returns `UnsupportedSave { format, reason }` **before** the destination
-is opened, created or replaced, and the reason says why. A caller can therefore
-never mistake a silent no-op for a save, and a test asserts that the destination
-file is not created.
+without being recorded as a save failure. A spreadsheet or presentation session
+returns `UnsupportedSave { format, reason }` before the destination is touched:
+converting a workbook or deck to a body-only DOCX is not a behaviour this crate
+has.
 
 Destination checking applies to `save()` (the session path), `save_as` and
 `save_as_new_docx`: a destination whose extension maps to another family or to a
@@ -254,10 +299,11 @@ written. An unknown or absent extension is accepted.
   `SaveState::Failed { message }` with the writer's message, and does not clear
   `DocumentState::Modified`. After the cause is removed — a missing directory
   created, a holder released — the same `save()` succeeds and the document becomes
-  clean. Both paths are covered by tests.
-- A failed `revert` leaves the session's document and state untouched.
-- The docx writer's atomic replace is the guarantee behind "the previous file was
-  left unchanged"; this crate delegates to it and does not implement a second
+  clean. This is exercised for DOCX and XLSX.
+- A failed `revert` leaves the session's document and state untouched. A deleted
+  source is reported as `SessionError::Io` with `NotFound`.
+- The format writers' atomic replace is the guarantee behind "the previous file
+  was left unchanged"; this crate delegates to it and does not implement a second
   writer.
 
 ## Recent files
@@ -342,12 +388,12 @@ synchronisation also remain deferred; sessions use the local file system only.
 
 ## Verified
 
-`crates/tiangong-session/tests/session.rs` has 19 tests. Packages are built in the
+`crates/tiangong-session/tests/session.rs` has 24 tests. Packages are built in the
 test binary from literal XML with the `zip` dev-dependency, because the format
 crates' own package builders are private to their test binaries. Covered:
 
 1. extension and content agree for all three families, case-insensitive
-   extension, family helpers;
+   extension, family helpers, and `is_writable()` true for every family;
 2. a spreadsheet under a `.docx` name is detected from content, reports
    `ContentOverridesExtension`, and its session warns with the exact extension;
    the reverse case (a word package under a `.xlsx` name) opens as word, refuses
@@ -367,7 +413,7 @@ crates' own package builders are private to their test binaries. Covered:
    then rejected by the importer;
 8. word edit → commit → modified → fidelity save → re-open shows the new text;
    an uncommitted editor leaves the session clean; committing an unchanged
-   document is not a modification; a spreadsheet session has no editor;
+   document is not a modification; a spreadsheet session has no word editor;
 9. `save_as` adopts the new path, leaves the original unchanged, refuses a
    foreign and a legacy extension without creating the destination, and accepts
    a bare name;
@@ -375,29 +421,42 @@ crates' own package builders are private to their test binaries. Covered:
     modified, on its original path, with `NotSaved`;
 11. a save into a missing directory fails, records `Failed`, keeps the edit and
     the source bytes, and succeeds after the directory is created;
-12. spreadsheet and presentation sessions refuse `save`, `save_as`,
-    `save_as_new_docx` and `revert`, create no destination, keep the modified
-    flag and do not record a failed attempt; `mark_modified`/`mark_saved` work
-    for them;
-13. `revert` restores the opened text, then the last saved text after a save, and
-    a failed reload leaves the in-memory document and state alone;
-14. recent-file ordering, move-to-front dedupe across path spellings, capacity
+12. a spreadsheet session edits a cell through `as_spreadsheet_mut`, stays clean
+    until `mark_modified`, saves to the source path, re-opens with the edited
+    value, and `save_as` adopts a copy without touching the source while a
+    foreign extension is refused;
+13. a failed spreadsheet save into a missing directory records `Failed`, keeps
+    the bytes of the source and the edit in memory, and succeeds after the
+    directory is created;
+14. a presentation session replaces a shape's text, saves, re-opens with the new
+    text and one slide, and `save_as` writes a copy;
+15. `save_as_new_docx` is word-only: a spreadsheet or presentation session gets
+    `UnsupportedSave` and creates no destination;
+16. `revert` discards spreadsheet and presentation edits, and a failed revert
+    on a deleted source reports `Io` and keeps both the edits and the modified
+    flag;
+17. `revert` restores the opened word text, then the last saved text after a
+    save, and a failed reload leaves the in-memory document and state alone;
+18. recent-file ordering, move-to-front dedupe across path spellings, capacity
     truncation, remove-twice, clear, zero capacity and the default capacity;
-15. autosave policy against elapsed time and modification, refusal for read-only
-    families, `Skip`, a recovery copy that changes nothing, and a hook driving an
-    in-place save;
-16. `probe_writable` on a writable file, a directory, a read-only file and a
+19. autosave policy against elapsed time and modification for word and
+    spreadsheet sessions, `Skip`, a recovery copy that changes nothing, and a hook
+    driving an in-place save;
+20. `probe_writable` on a writable file, a directory, a read-only file and a
     missing path, without modifying what it inspects;
-17. a read-only attribute is advisory: the probe says `ReadOnly`, the save
+21. a read-only attribute is advisory: the probe says `ReadOnly`, the save
     succeeds, the attribute is gone afterwards and no temporary or backup file is
     left;
-18. a Windows share-mode-0 holder: probe says `PossiblyLocked`, `save()` fails and
+22. a Windows share-mode-0 holder: probe says `PossiblyLocked`, `save()` fails and
     the previous bytes survive, then the retry succeeds after the holder is
     released;
-19. the synthetic packages themselves import with the expected cell text, sheet
-    name and one slide.
+23. the synthetic packages themselves import with the expected cell text, sheet
+    name, one slide and the slide's shape text.
 
-Existing suites stay green: 163 tests before this tranche.
+`mark_modified`/`mark_saved` are also exercised for a spreadsheet session.
+
+The workspace had 332 tests at this tranche's base; after it the workspace has
+337. No existing format-crate test changed.
 
 ## Untested
 
@@ -405,8 +464,13 @@ Existing suites stay green: 163 tests before this tranche.
   crate has no UI.
 - No real Office producer file was opened. Every package is synthetic and minimal;
   the format crates' own acceptance suites cover real-file parsing.
-- No XLSX or PPTX writer exists, so no spreadsheet or presentation save path could
-  be exercised beyond the refusal.
+- Spreadsheet and presentation saves are exercised on synthetic packages only:
+  that the writer's round trip is faithful for real files is the format crates'
+  test scope, not this crate's.
+- The presentation editor is not exercised beyond one shape-text replacement. The
+  editor keeps its edits as patched XML beside the import, so a caller that reads
+  `as_presentation().source()` sees the file the session opened, not the pending
+  edit; the tests read the built package instead.
 - Autosave scheduling is not exercised: only the policy predicate and one applied
   decision per kind, because the timer belongs to the frontend.
 - The lock probe under a real Word/WPS lock was not exercised; the sharing-violation
@@ -424,29 +488,37 @@ Existing suites stay green: 163 tests before this tranche.
 
 ## Known limitations
 
-- Read-only formats cannot be saved at all; the package snapshot is retained for a
-  future fidelity writer but no write path exists.
+- Saving is fidelity-only: the session writes what the format crates can rewrite
+  and adds no new content. `save_as_new_docx` remains a DOCX-only lossy export;
+  there is no "convert this workbook to DOCX" path.
 - `DocumentState` is only as accurate as the caller: an edit made through
-  `document()`-style access does not exist, but an edit applied to an editor that is
-  never committed is invisible by design.
+  `as_spreadsheet_mut()` or `as_presentation_mut()` is not marked modified by the
+  session. An edit applied to a word editor that is never committed is invisible
+  by design.
 - `warnings()` rebuilds the list on every call; it allocates, and it is not a
-  cached snapshot.
+  cached snapshot. A presentation's list includes the PPTX editor's read-only
+  scope notice, so it is longer than the importer's list.
 - The destination check inspects only the extension. A file whose content
   disagrees with its new name can be replaced, because the extension is not
   re-sniffed.
-- A word package opened from `report.xlsx` cannot be saved in place: `save()`
-  refuses with `ExtensionMismatch` and only `save_as` under a matching name can
-  write it. The session keeps the opened path until such a save-as succeeds.
-- `revert()` re-imports the whole file; there is no conflict detection, no file
-  timestamp comparison and no "changed on disk" warning.
+- A document opened from a path whose extension names another family cannot be
+  saved in place: `save()` refuses with `ExtensionMismatch` and only `save_as`
+  under a matching name can write it. The session keeps the opened path until
+  such a save-as succeeds.
+- `revert()` re-imports the whole file through `Session::open`, including format
+  detection; there is no conflict detection, no file timestamp comparison and no
+  "changed on disk" warning. A deleted source is reported as `Io`.
 - No merge, no recovery-file discovery, no crash-recovery startup path, no undo
   across a save, and no session serialisation.
+- The presentation editor holds edits as patched XML; `as_presentation().source()`
+  is the opened import, so a reader that wants pending edits must read the built
+  package.
 - The recent-file list keeps at most one path per canonical file but cannot tell
   two different files with the same name apart in an UI listing beyond the path
   shown.
 - `ExtensionMismatch` is the only destination validation; an empty path, a path to
-  a directory and a missing parent are reported by the docx writer as its own
-  errors, wrapped in `SessionError::Save`.
+  a directory and a missing parent are reported by the format writer as its own
+  error, wrapped in `SessionError::Save`.
 
 ## Validation
 

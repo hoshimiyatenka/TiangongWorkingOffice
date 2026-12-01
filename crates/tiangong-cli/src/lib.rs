@@ -273,7 +273,7 @@ fn print_help(console: &mut Console) {
         "notes:",
         "  Output is human-readable text on stdout; diagnostics go to stderr.",
         "  Digests are fnv1a64, a non-cryptographic content digest, not SHA-256.",
-        "  Only DOCX can be written; XLSX and PPTX are read-only in this build.",
+        "  Only DOCX has a body-only export; all three families save fidelity copies.",
         "",
         "documentation: docs/workflows/N-cli.md",
     ] {
