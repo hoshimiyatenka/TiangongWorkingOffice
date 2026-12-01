@@ -83,6 +83,46 @@ jobs:
       - name: cargo bench --no-run
         run: cargo bench --workspace --no-run --locked
 
+  # Verifies the declared minimum supported Rust version
+  # (`rust-version = "1.85"` in the workspace `Cargo.toml`). Linux only: the MSRV
+  # is a property of the language and standard-library surface the code uses, not
+  # of the operating system, so a single platform is enough to catch a feature
+  # that 1.85 does not have.
+  msrv:
+    name: msrv (Rust 1.85.0)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Pinned to the exact MSRV rather than `stable`: a newer compiler accepts
+      # every 1.85 feature, so it cannot detect a regression against the
+      # declared minimum.
+      - name: Install Rust 1.85.0 (exact MSRV)
+        uses: dtolnay/rust-toolchain@1.85.0
+
+      - name: Show toolchain
+        run: |
+          rustc --version --verbose
+          cargo --version
+
+      # Distinct shared-key: the `check` job caches artifacts produced by a
+      # newer compiler (and with rustfmt/clippy), which must never be reused for
+      # an MSRV build.
+      - name: Cache cargo and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: msrv-1.85.0
+
+      # `cargo check --all-targets` type-checks libs, bins, tests, benches and
+      # examples without linking, which is the right MSRV signal: a missing
+      # language/library feature fails here, and no link step (hence no local
+      # MinGW shim) is involved. `--locked` keeps the committed Cargo.lock
+      # authoritative.
+      - name: cargo check --workspace --all-targets --locked
+        run: cargo check --workspace --all-targets --locked
+
   licenses:
     name: dependency licenses
     runs-on: ubuntu-latest
