@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | 包版本 | `0.1.0` | `Cargo.toml` `[workspace.package]` |
 | Rust edition | 2024 | 同上 |
-| MSRV | `rust-version = "1.85"`（声明值；CI 无专门的 1.85 构建，见 [Q-ci.md](../workflows/Q-ci.md)） | 同上 |
+| MSRV | `rust-version = "1.85"`；CI 有 `msrv` job（ubuntu-latest，Rust 1.85.0，`cargo check --workspace --all-targets --locked`，见 [Q-ci.md](../workflows/Q-ci.md)） | 同上 |
 | 许可 | `AGPL-3.0-only`（仅第 3 版）+ 第 7(b) 节署名条款 | `Cargo.toml`、[LICENSE](../../LICENSE)、[LICENSE-ATTRIBUTION.md](../../LICENSE-ATTRIBUTION.md) |
 | resolver | 3 | `Cargo.toml` |
 | 工作区成员 | `tiangong-docx`、`tiangong-xlsx`、`tiangong-pptx`、`tiangong-session`、`tiangong-cli` | `Cargo.toml` |
@@ -47,7 +47,7 @@
 - **公开类型**：`CellAddress`、`CellRange`、`MAX_COLUMN_INDEX`、`MAX_ROW_INDEX`；`XlsxError`、`XlsxWarning`；`ImportedXlsx`；编辑 API `EditableWorkbook`、`EditableWorksheet`、`CellInput`、`MAX_SHEET_NAME_CHARACTERS`、`validate_sheet_name`；模型 `Cell`、`CellAlignment`、`CellFormat`、`CellValue`、`ColumnInfo`、`Formula`、`FormulaKind`、`PaneState`、`PreservedPart`、`PreservedPartKind`、`RowInfo`、`Sheet`、`SheetKind`、`SheetPane`、`SheetRelationship`、`SheetRelationshipKind`、`SheetVisibility`、`Styles`、`TargetMode`、`Workbook`、`Worksheet`；`limits` 模块的部件与容器大小上限。
 - **公开函数**：`import_xlsx`、`import_xlsx_file`；编辑类上的 `open`/`open_file`/`from_import`、`sheet_mut`、`insert_sheet`/`rename_sheet`/`remove_sheet`、`write_fidelity_copy`/`write_fidelity_copy_file`，以及工作表上的 `set_cell`/`set_cell_a1`/`set_formula`/`clear_cell`/`clear_formula`/`fill`/`copy_style`/`insert_rows`/`remove_rows`/`insert_columns`/`remove_columns`。
 - **支持格式**：XLSX（`.xlsx`，以及只读导入的宏启用 `.xlsm`，带警告）。`.xlsb`/`.xls` 不支持。
-- **写回能力**：保真另存只重写脏工作表、工作簿、关系与 `[Content_Types].xml`；未改动部件逐字节复制。字符串单元格写为 `inlineStr`，`sharedStrings.xml` 保持不变；公式文本原样保留，行列平移**不**调整公式引用；样式只复制序号，不改 `styles.xml`。文件保存使用临时文件—结构校验—原子替换。会话层 `UnsupportedSave` 仍是当前策略（接线属后续）。
+- **写回能力**：保真另存只重写脏工作表、工作簿、关系与 `[Content_Types].xml`；未改动部件逐字节复制。字符串单元格写为 `inlineStr`，`sharedStrings.xml` 保持不变；公式文本原样保留，行列平移**不**调整公式引用；样式只复制序号，不改 `styles.xml`。文件保存使用临时文件—结构校验—原子替换。会话层已接入该保真保存（`Session::save`/`save_as`）。
 - **文档**：[I-xlsx-readonly.md](../workflows/I-xlsx-readonly.md)、[J-xlsx-edit.md](../workflows/J-xlsx-edit.md)。
 
 ### 3.3 `tiangong-pptx`
@@ -55,21 +55,21 @@
 - **公开类型**：`PptxError`、`PptxWarning`；`ImportedPptx`；编辑 API `PptxEditor`、`PptxEditError`、`ShapeGeometryEdit`、`ShapeEditability`；模型 `Presentation`、`Slide`、`SlideSize`、`Shape`、`AutoShape`、`Picture`、`GroupShape`、`GraphicFrame`、`GraphicFrameKind`、`UnsupportedShape`、`ShapeCommon`、`ShapeKind`、`Transform`、`Emu`、`Point`、`Size`、`TextBody`、`Paragraph`、`Run`、`RunKind`、`RunProperties`、`TextAlignment`、`Placeholder`、`Background`、`Color`、`Theme`、`ThemeColor`、`ThemeColors`、`LayoutRef`、`MasterRef`、`Notes`、`NotesMasterRef`、`PptxRelationship`、`PptxRelationshipKind`、`PreservedPart`、`PreservedPartKind`、`TargetMode` 等；`limits` 模块。
 - **公开函数**：`import_pptx`、`import_pptx_file`；`PptxEditor` 上的 `open`/`open_package`/`open_file`、`replace_text_in_shape`/`replace_text_in_slide`/`replace_text_in_presentation`、`edit_shape_geometry` 与位置/尺寸/旋转辅助方法、`delete_slide`/`move_slide`/`duplicate_slide`、`replace_picture_image`、`package`/`save_to`/`save_to_file`/`write_fidelity_copy`/`write_fidelity_copy_file`。
 - **支持格式**：PPTX（`.pptx`）。`.ppt` 旧二进制格式在读取前拒绝。
-- **写回能力**：保真另存只重写脏幻灯片与演示文稿部件；未改动部件原样复制（压缩方式、时间戳、权限、ZIP 注释保留）。支持形状文本替换、形状几何、幻灯片删除/排序/复制与图片字节替换；图表、SmartArt、OLE、动画/切换、母版/版式/主题与备注保持只读，编辑请求返回 `Unsupported`。会话层 `UnsupportedSave` 仍是当前策略（接线属后续）。
+- **写回能力**：保真另存只重写脏幻灯片与演示文稿部件；未改动部件原样复制（压缩方式、时间戳、权限、ZIP 注释保留）。支持形状文本替换、形状几何、幻灯片删除/排序/复制与图片字节替换；图表、SmartArt、OLE、动画/切换、母版/版式/主题与备注保持只读，编辑请求返回 `Unsupported`。会话层已接入该保真保存（`Session::save`/`save_as`）。
 - **文档**：[K-pptx-readonly.md](../workflows/K-pptx-readonly.md)、[L-pptx-edit.md](../workflows/L-pptx-edit.md)。
 
 ### 3.4 `tiangong-session`
 
 - **公开类型**：`Session`；`SessionDocument`、`DocumentState`、`SaveState`；`DocumentFormat`、`DetectedFormat`、`FormatEvidence`、`LegacyFormat`；`FormatDetectError`、`FormatError`、`SessionError`、`SessionWarning`；`RecentFiles`、`DEFAULT_RECENT_FILES_CAPACITY`；`AutoSaveHook`、`AutosaveDecision`、`AutosaveOutcome`、`AutosavePolicy`；`LockProbe`。
 - **公开函数**：`detect_format`、`detect_format_bytes`、`probe_writable`。
-- **写回能力**：Word 走保真保存；`save_as_new_docx` 为有损导出且不改会话状态；XLSX/PPTX 一律 `UnsupportedSave`；目标扩展名与内容家族不符时 `ExtensionMismatch`。
+- **写回能力**：三种格式都走各自 crate 的保真保存（DOCX `write_fidelity_copy_file`、XLSX `EditableWorkbook`、PPTX `PptxEditor`）；`save_as_new_docx` 仅 DOCX 的有损正文导出且不改会话状态；`revert` 三格式均从源文件重载；目标扩展名与内容家族不符时 `ExtensionMismatch`。
 - **文档**：[M-session.md](../workflows/M-session.md)。
 
 ### 3.5 `tiangong-cli`
 
 - **公开类型**：`CommandOutcome`；常量 `EXIT_OK`、`EXIT_FAILURE`、`EXIT_USAGE`。
 - **公开函数**：`run(&[String]) -> CommandOutcome`；二进制 `tiangong`（`src/main.rs` 薄包装）。
-- **子命令**：`inspect`、`verify`、`hash`、`export`、`replace`、`benchmark`、`validate`、`import`。只有 `export`/`replace`/`import` 会写 DOCX 文件；`validate` 只在内存中重序列化；没有任何 XLSX/PPTX 写入路径。
+- **子命令**：`inspect`、`verify`、`hash`、`export`、`replace`、`benchmark`、`validate`、`import`。`export` 对三种格式写保真副本（DOCX 另有 `--new-docx` 正文导出），`replace`/`import` 写 DOCX；`validate` 对三种格式在内存中重序列化并再导入比较。
 - **依赖**：组合前四个 crate，外加工作区同版本 `zip`（读取 `hash --part`）；无自行实现的 XML/OPC 解析器。
 - **文档**：[N-cli.md](../workflows/N-cli.md)。
 
@@ -114,12 +114,12 @@
 
 ## 6. 不支持 / 已知限制（跨 crate 汇总）
 
-- **会话层保存仍只接 DOCX**：`tiangong-xlsx` / `tiangong-pptx` 已有各自的保真另存，但 `tiangong-session` 的 `save`/`save_as` 对这两种格式仍返回 `UnsupportedSave`，CLI 的 `export`/`replace`/`import` 也只产出 DOCX；把两者接入会话层是后续工作。
+- **会话层已覆盖三格式保存**：`Session::save`/`save_as` 对 DOCX/XLSX/PPTX 都调用各自 crate 的保真写入；XLSX/PPTX 仍没有“新建最小包”，`save_as_new_docx` 仅限 DOCX。
 - **没有 GUI**：工作区没有窗口、输入法、排版渲染或安装包；CLI 是唯一前端。
 - **DOCX 不编辑修订、字段与目录**（第 11–12 项）；图片、绘图、公式只保留不编辑；超链接目标、书签名称、列表层级、表格结构、页眉页脚/注释/批注的结构与元数据都只读。
 - **没有可复现的真实 Office 验收**：本机 Word/WPS COM 自动化打开失败（`0xFFF40005`），所有自动化测试样本都是合成包；`6cdd285` 的 Validation 只有一条“WPS 实机重开一致”的文字记录，没有随仓库保存的样本、步骤或截图。可脚本化的验收仍待外部机器（D 报告、`scripts/office/*.ps1`）。
 - **测试不含 Office/LibreOffice 产物**：XLSX/PPTX 只用测试内构造的最小包验证；LibreOffice、Google Sheets、加密包等生产者未覆盖（I/K 的 Untested 小节）。
-- **无 MSRV 构建**：声明 1.85，CI 跟随 stable；没有 1.85 专用 job。
+- **MSRV 有 CI job 但未在 runner 执行**：`msrv` job 使用 1.85.0 跑 `cargo check --all-targets --locked`；本机在 gnu 垫片下通过，GitHub runner 从未实跑。
 - **依赖公告未门禁**：见 §5，`cargo deny check advisories` 当前会失败，修复需要升级 `quick-xml`/`zip`。
 - **会话层限制**：最近文件不持久化、无崩溃恢复发现、无跨保存撤销；保存目标只校验扩展名而不重新嗅探内容；`revert` 无冲突检测；占用探测是尽力而为（安全 Rust 无法申请 Win32 共享模式）。
 - **CLI 限制**：`hash` 是 FNV-1a 64 非加密摘要（SHA-256 需新依赖，属后续决策）；`replace` 不支持跨段或 CR/LF；`validate` 只比较段落文本；输出无 JSON/静默模式；`hash --part` 的 ZIP64/加密/压缩方法支持范围取决于工作区共享的 `zip` 读取器。
