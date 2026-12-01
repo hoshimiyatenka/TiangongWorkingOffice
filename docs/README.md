@@ -1,6 +1,6 @@
 # 天工 Office 文档索引与工作流状态
 
-- 基线：`7f50027`（分支 `integration/phase3-gh`；本索引更新提交紧随其后，仅文档改动）
+- 基线：`7f50027`（分支 `integration/phase3-gh`；其后的文档提交仅改动文档）
 - 作用：汇总仓库的 crate 结构、工作流 A–S 的实际状态、现有文档入口和验证证据位置。状态只依据本基线已有的代码、文档与提交记录；没有记录的事项标为“未记录”，不推断为已完成。
 
 ## 1. 仓库定位
@@ -55,7 +55,7 @@
 - **性能复测**：`9e2e975` 在 [C-editor-perf-remeasured.md](workflows/C-editor-perf-remeasured.md) 追加 G/J/L 与会话接线后的复测。
 - **MSRV CI**：`af36c34` 引入 Rust 1.85.0 的 `msrv` job；GitHub runner 运行 46672592017 已通过。
 - **CI 远端结果**：提交 `7f50027` 的 Windows/Linux `check`、`msrv` 与 `dependency licenses` 四个 job 全部通过。此前 `9e2e975`/`cf4c9b6` 因 Linux 上的未使用导入失败（`8069b4a` 修复），`8069b4a` 因内部路径依赖未声明版本触发 cargo-deny wildcard 失败（`7f50027` 修复）。细节见 [Q-ci.md](workflows/Q-ci.md#github-runner-results)。
-- **第二轮集成审核**：[phase3-integration-review.md](workflows/phase3-integration-review.md)。
+- **第二轮集成审核**：[phase3-integration-review.md](workflows/phase3-integration-review.md)，其中包含可直接使用的 PR 说明草案；本轮未创建 PR，`main` 合并等待审查决定。
 - **远端状态**：`origin/integration/phase3-gh` 与本地同步（记录时为 `7f50027`，本索引提交随后推送）；`origin/main` 仍为 `6cdd285`，本地 `main` 为 `a9725fd`（本地领先 1 个提交，本轮未合并、未推送 `main`）。
 
 ## 4. 验证证据在哪里

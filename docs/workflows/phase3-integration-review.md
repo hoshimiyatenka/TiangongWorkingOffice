@@ -207,3 +207,69 @@ PR 说明应明确当前分支已经推送，并把 `main` 合并列为后续审
 
 仍未关闭的只有外部项：真实 Word/WPS 重开、依赖公告升级（按 S3 报告另立工作流）。
 `main` 仍未合并、未推送。
+
+## PR 说明草案
+
+以下文本可直接用作从 `integration/phase3-gh` 到 `main` 的 PR 说明。建议按草稿
+（draft）创建，由审查决定是否合并；本轮没有创建 PR。
+
+**标题**：Phase 3 backend closure: three-format session saves, XLSX/PPTX editing, CLI and CI
+
+**正文**：
+
+```markdown
+## Summary
+
+- Session layer now saves, saves-as and reverts DOCX, XLSX and PPTX; the CLI
+  `export` and `validate` commands cover all three formats (`82a55b2`).
+- XLSX editing (`b2f6580`) and PPTX editing (`ffaba58`) land with fidelity
+  save paths and explicit structural boundaries (XLSX formula references do
+  not shift with rows/columns; PPTX charts and animations stay read-only).
+- Editor performance re-measured after G/J/L and session wiring with no
+  regression (`9e2e975`, report C-editor-perf-remeasured).
+- Dependency upgrade impact assessed only, no version bump (`301070f`):
+  quick-xml 0.37.5 -> 0.41.x is ~15 sites and keeps MSRV 1.79; zip 2.6.1 ->
+  9.0.5 is ~39 sites and raises MSRV to >= 1.88. Upgrading is a separate
+  workflow.
+- CI: Rust 1.85 MSRV job added (`af36c34`). First full green GitHub run is
+  46672592017 on `7f50027`; two configuration failures were fixed on the way
+  (`8069b4a` for a Windows-only import breaking Linux clippy, `7f50027` for
+  cargo-deny wildcard bans on path-only internal dependencies).
+
+## Verification
+
+- Local gates run during this closure on the integration tip (`7f50027` plus
+  documentation-only commits): `cargo fmt --check`, `cargo clippy --workspace
+  --all-targets -- -D warnings`, `cargo test --workspace` (337 passed),
+  `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps`,
+  `cargo bench --workspace --no-run`, `sh scripts/check-docs.sh` (21 files,
+  110 relative links, 0 broken), and `cargo deny check licenses bans`
+  (bans ok, licenses ok; one non-fatal unmatched-license warning on Windows).
+- GitHub run 46673799158 on `88aa519` is green across
+  `check (ubuntu-latest)`, `check (windows-latest)`, `msrv (Rust 1.85.0)` and
+  `dependency licenses`.
+- Office acceptance uses deterministic synthetic DOCX/XLSX/PPTX packages
+  only, per the agreed A2 scope.
+
+## Limits and follow-ups
+
+- Real Word/WPS reopening remains external; the compatibility matrix keeps
+  the synthetic-only status until an external machine runs the acceptance
+  scripts (D-office-acceptance).
+- The MSRV job type-checks but does not run tests; benchmark numbers are not
+  gated because the shared runner is noisy.
+- Eight RustSec advisories remain in quick-xml 0.37.5 and zip 2.6.1; all
+  reachable-path analysis and adaptation counts are in the dependency
+  assessment. Fixing them means a separate, two-step upgrade.
+- O/P desktop frontend is deferred; there is no GUI crate.
+
+## Branch and refs
+
+- Only `integration/phase3-gh` was pushed. `main` was not merged or pushed.
+- `origin/main` is `6cdd285`; local `main` is `a9725fd`, one commit ahead
+  (`feat(docx): add import-bound fidelity save-as with slot-boundary replay`).
+  The integration branch contains that commit and all later workflow commits,
+  so a merge would also land it.
+- Worktrees are removed (one main worktree remains); 48 local workflow
+  branches are kept for traceability.
+```
