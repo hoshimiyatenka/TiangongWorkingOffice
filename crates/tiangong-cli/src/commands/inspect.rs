@@ -181,7 +181,7 @@ fn describe_presentation(session: &Session, console: &mut Console) -> Result<(),
     let imported = session.as_presentation().ok_or_else(|| {
         "the session reports a presentation but holds no presentation document".to_owned()
     })?;
-    let presentation = imported.presentation();
+    let presentation = imported.source().presentation();
     let size = match presentation.slide_size() {
         Some(size) => {
             let kind = size

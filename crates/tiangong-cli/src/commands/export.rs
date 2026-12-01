@@ -6,22 +6,29 @@
 
 //! `tiangong export <input> <output> [--new-docx]`
 //!
-//! Two DOCX write strategies are reachable:
+//! One fidelity writer per family, plus the DOCX-only lossy export:
 //!
-//! - without `--new-docx`, a fidelity copy that keeps the original package and
-//!   rewrites only changed text, written by
+//! - DOCX without `--new-docx`: a fidelity copy that keeps the original package
+//!   and rewrites only changed text, written by
 //!   [`tiangong_docx::ImportedDocx::write_fidelity_copy_file`];
-//! - with `--new-docx`, a body-only minimal package written by
-//!   [`tiangong_docx::ImportedDocx::write_as_new_docx`].
+//! - DOCX with `--new-docx`: a body-only minimal package written by
+//!   [`tiangong_docx::ImportedDocx::write_as_new_docx`];
+//! - XLSX: a fidelity copy written by
+//!   [`tiangong_xlsx::EditableWorkbook::write_fidelity_copy_file`];
+//! - PPTX: a fidelity copy written by
+//!   [`tiangong_pptx::PptxEditor::write_fidelity_copy_file`].
 //!
-//! A spreadsheet or presentation input is refused before anything is created:
-//! this build has no workbook or presentation writer, and a silent empty file
-//! would be worse than a clear failure.
+//! `--new-docx` is a usage error for a non-DOCX input: the flag names a DOCX
+//! package, and converting a workbook or a deck to one is not a behaviour this
+//! build has. A legacy binary or unreadable input fails before anything is
+//! created: the session refuses it, and no writer is reached.
 
+use tiangong_pptx::PptxEditor;
 use tiangong_session::{DocumentFormat, Session};
+use tiangong_xlsx::EditableWorkbook;
 
 use crate::Failure;
-use crate::args::{FlagSpec, ParsedArgs};
+use crate::args::{FlagSpec, ParsedArgs, UsageError};
 use crate::console::Console;
 
 const SYNTAX: &str = "export <input> <output> [--new-docx]";
@@ -36,36 +43,82 @@ pub(crate) fn run(tokens: &[String], console: &mut Console) -> Result<i32, Failu
 
     let session = Session::open(&input)
         .map_err(|error| Failure::command(format!("cannot open `{input}`: {error}")))?;
-    if session.format() != DocumentFormat::Word {
-        return Err(Failure::command(format!(
-            "unsupported: `{input}` is a {}, and this build has no writer for that family; \
-             no file was created",
-            session.format().display_name()
+    let format = session.format();
+    if new_docx && format != DocumentFormat::Word {
+        return Err(Failure::Usage(UsageError::new(
+            format!(
+                "`--new-docx` writes a new DOCX package, but `{input}` is a {}; remove the flag to write a fidelity copy",
+                format.display_name()
+            ),
+            SYNTAX,
         )));
     }
-    let imported = session.as_word().ok_or_else(|| {
-        Failure::command(format!(
-            "`{input}` is a word-processing document but holds no imported word model"
-        ))
-    })?;
 
-    let mode = if new_docx {
-        "body-only new DOCX"
-    } else {
-        "fidelity copy"
+    let (mode, result) = match format {
+        DocumentFormat::Word => {
+            let imported = session.as_word().ok_or_else(|| {
+                Failure::command(format!(
+                    "`{input}` is a word-processing document but holds no imported word model"
+                ))
+            })?;
+            if new_docx {
+                (
+                    "body-only new DOCX",
+                    imported.write_as_new_docx(&output).map_err(|error| {
+                        format!("cannot write `{output}` as a body-only new DOCX: {error}")
+                    }),
+                )
+            } else {
+                (
+                    "fidelity copy",
+                    imported.write_fidelity_copy_file(&output).map_err(|error| {
+                        format!("cannot write `{output}` as a fidelity copy: {error}")
+                    }),
+                )
+            }
+        }
+        DocumentFormat::Spreadsheet => {
+            let workbook = EditableWorkbook::open_file(&input).map_err(|error| {
+                Failure::command(format!(
+                    "cannot re-open `{input}` as an editable workbook: {error}"
+                ))
+            })?;
+            (
+                "fidelity copy",
+                workbook.write_fidelity_copy_file(&output).map_err(|error| {
+                    format!("cannot write `{output}` as a fidelity copy: {error}")
+                }),
+            )
+        }
+        DocumentFormat::Presentation => {
+            let presentation = PptxEditor::open_file(&input).map_err(|error| {
+                Failure::command(format!(
+                    "cannot re-open `{input}` as an editable presentation: {error}"
+                ))
+            })?;
+            (
+                "fidelity copy",
+                presentation
+                    .write_fidelity_copy_file(&output)
+                    .map_err(|error| {
+                        format!("cannot write `{output}` as a fidelity copy: {error}")
+                    }),
+            )
+        }
+        other => {
+            return Err(Failure::command(format!(
+                "unsupported: `{input}` is a {}, and this build has no writer for that family; \
+                 no file was created",
+                other.display_name()
+            )));
+        }
     };
-    let result = if new_docx {
-        imported.write_as_new_docx(&output)
-    } else {
-        imported.write_fidelity_copy_file(&output)
-    };
+
     match result {
         Ok(()) => {
             console.line(format!("exported   {output}  ({mode})"));
             Ok(crate::EXIT_OK)
         }
-        Err(error) => Err(Failure::command(format!(
-            "cannot write `{output}` as a {mode}: {error}"
-        ))),
+        Err(message) => Err(Failure::command(message)),
     }
 }

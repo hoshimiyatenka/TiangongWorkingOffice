@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 use tiangong_cli::CommandOutcome;
 use tiangong_docx::{Document, Paragraph, TextRun, import_docx_file, write_new_docx_file};
+use tiangong_pptx::{Shape, import_pptx_file};
+use tiangong_xlsx::import_xlsx_file;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -92,6 +94,47 @@ fn docx_texts(path: &Path) -> Vec<String> {
                 .collect::<String>()
         })
         .collect()
+}
+
+/// Returns one cell's displayed value, or an empty string when it is empty.
+fn xlsx_cell_text(path: &Path, sheet: &str, row: u32, column: u32) -> String {
+    let workbook = import_xlsx_file(path).expect("the XLSX imports");
+    let worksheet = workbook
+        .workbook()
+        .sheet_by_name(sheet)
+        .expect("the sheet is named")
+        .worksheet()
+        .expect("the sheet is a grid");
+    worksheet
+        .cell(row, column)
+        .map_or_else(String::new, |cell| cell.value().to_string())
+}
+
+/// Returns the text of every shape of an imported PPTX, depth-first.
+fn pptx_shape_texts(path: &Path) -> Vec<String> {
+    let imported = import_pptx_file(path).expect("the PPTX imports");
+    let mut texts = Vec::new();
+    for slide in imported.presentation().slides() {
+        collect_shape_texts(slide.shapes(), &mut texts);
+    }
+    texts
+}
+
+/// Appends the non-empty paragraphs of these shapes, descending into groups.
+fn collect_shape_texts(shapes: &[Shape], texts: &mut Vec<String>) {
+    for shape in shapes {
+        if let Some(body) = shape.text_body() {
+            for paragraph in body.paragraphs() {
+                let text = paragraph.text();
+                if !text.is_empty() {
+                    texts.push(text);
+                }
+            }
+        }
+        if let Shape::Group(group) = shape {
+            collect_shape_texts(group.children(), texts);
+        }
+    }
 }
 
 fn zip_package(parts: &[(String, String)]) -> Vec<u8> {
@@ -469,7 +512,7 @@ fn hash_of_a_missing_file_fails() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn export_writes_a_fidelity_copy_and_a_body_only_package() {
+fn export_writes_a_fidelity_copy_for_every_family() {
     let directory = TempDir::new().expect("a temporary directory");
     let docx = write_docx(
         directory.path(),
@@ -493,25 +536,85 @@ fn export_writes_a_fidelity_copy_and_a_body_only_package() {
     assert_eq!(outcome.exit_code(), 0, "stderr:\n{}", outcome.stderr());
     assert!(outcome.stdout().contains("body-only new DOCX"));
     assert_eq!(docx_texts(&body_only), ["first paragraph", "second"]);
+
+    // XLSX: a fidelity copy that re-imports with the same cell text and leaves
+    // the workbook part untouched.
+    let xlsx = write_bytes(directory.path(), "budget.xlsx", &xlsx_bytes());
+    let xlsx_out = directory.path().join("budget-out.xlsx");
+    let outcome = run(&["export", &command_path(&xlsx), &command_path(&xlsx_out)]);
+    assert_eq!(outcome.exit_code(), 0, "stderr:\n{}", outcome.stderr());
+    assert!(outcome.stdout().contains("fidelity copy"));
+    assert_eq!(xlsx_cell_text(&xlsx_out, "Data", 0, 0), "name");
+    assert_eq!(xlsx_cell_text(&xlsx_out, "Data", 0, 1), "42");
+    assert_eq!(
+        part_text(&xlsx_out, "xl/workbook.xml"),
+        part_text(&xlsx, "xl/workbook.xml"),
+        "an unedited part is copied unchanged"
+    );
+
+    // PPTX: a fidelity copy that re-imports with the same slide text and leaves
+    // the presentation part untouched.
+    let pptx = write_bytes(directory.path(), "deck.pptx", &pptx_bytes());
+    let pptx_out = directory.path().join("deck-out.pptx");
+    let outcome = run(&["export", &command_path(&pptx), &command_path(&pptx_out)]);
+    assert_eq!(outcome.exit_code(), 0, "stderr:\n{}", outcome.stderr());
+    assert!(outcome.stdout().contains("fidelity copy"));
+    assert_eq!(pptx_shape_texts(&pptx_out), ["Deck title"]);
+    assert_eq!(
+        part_text(&pptx_out, "ppt/presentation.xml"),
+        part_text(&pptx, "ppt/presentation.xml"),
+        "an unedited part is copied unchanged"
+    );
 }
 
 #[test]
-fn export_of_a_spreadsheet_or_presentation_is_unsupported_and_creates_nothing() {
+fn export_failures_create_nothing_and_new_docx_is_a_usage_error_for_other_families() {
     let directory = TempDir::new().expect("a temporary directory");
     let xlsx = write_bytes(directory.path(), "budget.xlsx", &xlsx_bytes());
     let pptx = write_bytes(directory.path(), "deck.pptx", &pptx_bytes());
-    let xlsx_out = directory.path().join("budget-out.docx");
-    let pptx_out = directory.path().join("deck-out.docx");
 
-    let outcome = run(&["export", &command_path(&xlsx), &command_path(&xlsx_out)]);
+    // A missing destination directory fails without creating anything.
+    let missing = directory.path().join("missing");
+    let target = missing.join("out.xlsx");
+    let outcome = run(&["export", &command_path(&xlsx), &command_path(&target)]);
     assert_eq!(outcome.exit_code(), 1);
-    assert!(outcome.stderr().contains("unsupported"));
-    assert!(!xlsx_out.exists(), "no output may be created");
+    assert!(!missing.exists(), "no output may be created");
+    assert!(
+        outcome.stderr().contains("cannot write"),
+        "{}",
+        outcome.stderr()
+    );
 
-    let outcome = run(&["export", &command_path(&pptx), &command_path(&pptx_out)]);
+    // `--new-docx` names a DOCX package, so a workbook or deck input is a usage
+    // error before a writer is reached.
+    for input in [&xlsx, &pptx] {
+        let output = directory.path().join("never.docx");
+        let outcome = run(&[
+            "export",
+            &command_path(input),
+            &command_path(&output),
+            "--new-docx",
+        ]);
+        assert_eq!(outcome.exit_code(), 2);
+        assert!(
+            outcome.stderr().contains("--new-docx"),
+            "{}",
+            outcome.stderr()
+        );
+        assert!(!output.exists(), "no output may be created");
+    }
+
+    // A legacy binary input fails clearly and creates nothing.
+    let legacy = write_bytes(directory.path(), "old.xls", b"not a package");
+    let output = directory.path().join("legacy.xlsx");
+    let outcome = run(&["export", &command_path(&legacy), &command_path(&output)]);
     assert_eq!(outcome.exit_code(), 1);
-    assert!(outcome.stderr().contains("unsupported"));
-    assert!(!pptx_out.exists(), "no output may be created");
+    assert!(
+        outcome.stderr().contains("cannot open"),
+        "{}",
+        outcome.stderr()
+    );
+    assert!(!output.exists(), "no output may be created");
 }
 
 // ---------------------------------------------------------------------------
@@ -677,17 +780,29 @@ fn validate_round_trips_a_docx_and_fails_a_corrupt_file() {
 }
 
 #[test]
-fn validate_reports_read_only_formats_without_claiming_a_round_trip() {
+fn validate_round_trips_every_family() {
     let directory = TempDir::new().expect("a temporary directory");
+
     let xlsx = write_bytes(directory.path(), "budget.xlsx", &xlsx_bytes());
     let outcome = run(&["validate", &command_path(&xlsx)]);
     assert_eq!(outcome.exit_code(), 0, "stderr:\n{}", outcome.stderr());
     assert!(outcome.stdout().contains("import     PASS"));
     assert!(
-        outcome.stdout().contains("round-trip not applicable"),
+        outcome.stdout().contains("sheet name(s) identical"),
         "{}",
         outcome.stdout()
     );
+    assert!(outcome.stdout().contains("result     PASS"));
+
+    let pptx = write_bytes(directory.path(), "deck.pptx", &pptx_bytes());
+    let outcome = run(&["validate", &command_path(&pptx)]);
+    assert_eq!(outcome.exit_code(), 0, "stderr:\n{}", outcome.stderr());
+    assert!(
+        outcome.stdout().contains("slide(s) identical"),
+        "{}",
+        outcome.stdout()
+    );
+    assert!(outcome.stdout().contains("result     PASS"));
 }
 
 // ---------------------------------------------------------------------------

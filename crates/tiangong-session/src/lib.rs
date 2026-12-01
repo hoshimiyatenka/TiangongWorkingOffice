@@ -70,28 +70,39 @@
 //!   ▼            │
 //! Modified ──────┘        save failure: Modified / Failed { message }
 //!   │
-//!   └── revert() ──► Clean / NotSaved (word only, reloaded from the source path)
+//!   └── revert() ──► Clean / NotSaved (reloaded from the source path)
 //! ```
 //!
 //! # Save policy per format
 //!
+//! All three families are editable and all three save with the same discipline.
+//!
 //! - Word: [`Session::save`] and [`Session::save_as`] write a fidelity copy
-//!   with [`tiangong_docx::ImportedDocx::write_fidelity_copy_file`]. That writer
-//!   serializes into a unique temporary file next to the destination, verifies
-//!   the container and package metadata, and only then replaces the destination,
-//!   so a failed save leaves the previous file byte-identical and saving over
-//!   the path the document was imported from is safe. `save_as` adopts the new
-//!   path on success. [`Session::save_as_new_docx`] writes the minimal
-//!   body-only package with
+//!   with [`tiangong_docx::ImportedDocx::write_fidelity_copy_file`].
+//!   [`Session::save_as_new_docx`] writes the minimal body-only package with
 //!   [`tiangong_docx::ImportedDocx::write_as_new_docx`]; it is a lossy export
 //!   and leaves the path, the document state and the save state untouched.
-//! - Spreadsheet and presentation: this tranche has no workbook or presentation
-//!   writer. Every save entry point returns
-//!   [`SessionError::UnsupportedSave`] before the destination is opened, created
-//!   or replaced, so a caller can never mistake a silent no-op for a save.
-//! - [`Session::revert`] reloads the word document from its source path. The
-//!   read-only families return [`SessionError::UnsupportedSave`] because they
-//!   cannot be modified, so there is nothing to revert.
+//! - Spreadsheet: [`SessionDocument::Spreadsheet`] holds an
+//!   [`tiangong_xlsx::EditableWorkbook`]. Edits through
+//!   [`Session::as_spreadsheet_mut`] stay in the session, and `save`/`save_as`
+//!   write them with
+//!   [`tiangong_xlsx::EditableWorkbook::write_fidelity_copy_file`].
+//! - Presentation: [`SessionDocument::Presentation`] holds a
+//!   [`tiangong_pptx::PptxEditor`]. Edits through
+//!   [`Session::as_presentation_mut`] stay in the session, and `save`/`save_as`
+//!   write them with
+//!   [`tiangong_pptx::PptxEditor::write_fidelity_copy_file`].
+//!
+//! Each writer serializes into a unique temporary file next to the destination,
+//! verifies the container and only then replaces the destination, so a failed
+//! save leaves the previous file byte-identical and saving over the path the
+//! document was imported from is safe. `save_as` adopts the new path on success.
+//! Only [`Session::save_as_new_docx`] is word-only; the other families return
+//! [`SessionError::UnsupportedSave`] for it.
+//!
+//! [`Session::revert`] reloads the document from its source path for every
+//! family: the fresh import discards the in-memory edit trail, and a failed
+//! reload leaves the session untouched.
 //!
 //! # Failure recovery
 //!

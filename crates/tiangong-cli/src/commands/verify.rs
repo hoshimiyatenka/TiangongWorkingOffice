@@ -30,14 +30,9 @@ pub(crate) fn run(tokens: &[String], console: &mut Console) -> Result<i32, Failu
             Ok(session) => {
                 let warnings = session.warnings();
                 console.line(format!(
-                    "PASS {path} (format: {}; warnings: {}; save policy: {})",
+                    "PASS {path} (format: {}; warnings: {}; save policy: fidelity copy)",
                     session.format().display_name(),
-                    warnings.len(),
-                    if session.format().is_writable() {
-                        "fidelity copy"
-                    } else {
-                        "read-only, no writer"
-                    }
+                    warnings.len()
                 ));
                 for warning in &warnings {
                     console.line(format!("  warning: {warning}"));
