@@ -1,2 +1,6 @@
 /target/
+# A second target dir, used only when type-checking against the MSRV toolchain.
+/target-msrv/
+# The desktop application is its own workspace (see apps/tiangong-desktop/Cargo.toml).
+/apps/tiangong-desktop/target/
 scripts/installer/dist/

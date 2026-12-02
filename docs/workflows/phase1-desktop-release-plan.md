@@ -1,8 +1,8 @@
 # 第一阶段桌面发布计划：Windows 基础可用版
 
-- 状态：提案，尚未启动桌面前端实现；P0 判定为**条件通过**，详见 [phase1-p0-decisions.md](phase1-p0-decisions.md)
+- 状态：P1 应用骨架已落地（`crates/tiangong-app` + `apps/tiangong-desktop`，见 [AC](AC-desktop-app.md)）；P0 判定为**条件通过**，详见 [phase1-p0-decisions.md](phase1-p0-decisions.md)
 - 目标版本：`0.1.0-alpha`（Windows 11 x64）
-- 计划基线：`9c1e5fe`（`phase1-p0-offline`）已具备 DOCX/XLSX/PPTX 核心、会话层、CLI 和 CI；桌面 GUI 尚未开始
+- 计划基线：`9c1e5fe`（`phase1-p0-offline`）已具备 DOCX/XLSX/PPTX 核心、会话层、CLI 和 CI；`9a9b49f` 起具备 DOCX adapter 与安装脚本；窗口层于 [AC](AC-desktop-app.md) 落地
 - 计划原则：先交付范围明确、可安装、能完成日常简单任务的桌面版本；不以“复刻 WPS/Office 全部功能”为第一阶段目标
 
 ## 1. 发布目标
@@ -51,7 +51,7 @@ P0 决策已按此闸门收窄 DOCX：`0.1.0-alpha` 只承诺段落内文本编�
 | 阶段 | 预计时间（团队并行日历时间） | 并行内容 | 退出条件 |
 | --- | --- | --- | --- |
 | P0 范围与技术闸门 | 1–2 周 | A0 定 API/验收范围；A2 验证 DOCX 结构写回；A5 建立 Office 样本来源清单；A1/A3/A6 做依赖与工具预检并跑 spike；A4 整理 PPTX 适配边界 | **条件通过**：A1/A3/A6 本机可验证部分已产出证据，A5 三格式 WPS 闭环通过；A2 写回范围、A3 许可、A4 画布、A6 GUI 产物仍未完成。判定与剩余证据见 [phase1-p0-decisions.md](phase1-p0-decisions.md) |
-| P1 可运行应用骨架 | 2–4 周 | A1 建壳；A2/A3/A4 建可独立编译的模块和 mock adapter；A5 加自动验证骨架 | 可启动 app，三格式可路由到各自空状态/只读预览，统一打开错误与保存状态生效 |
+| P1 可运行应用骨架 | 2–4 周 | A1 建壳；A2/A3/A4 建可独立编译的模块和 mock adapter；A5 加自动验证骨架 | 可启动 app，三格式可路由到各自空状态/只读预览，统一打开错误与保存状态生效。**当前状态**：已达成并超出——DOCX 可编辑、XLSX/PPTX 为占位视图（打开/保存/另存可用，编辑被拒），见 [AC](AC-desktop-app.md)；IME/DPI/剪贴板/渲染的人工验收未做 |
 | P2 三格式基础编辑 | 5–9 周 | A2 DOCX、A3 XLSX、A4 PPTX 并行；A1 只做壳与公共交互；A5 同步补回归样本 | 各格式完成表中必须交付操作；格式核心测试和 UI smoke test 通过；无跨模块写入冲突 |
 | P3 集成与 Office 互通 | 3–5 周 | A0 集成修复；A5 驱动 WPS/Word/Excel/PowerPoint 往返；A1–A4 按归属修复 | 真实样本打开、编辑、保存、两套 Office 重开；数据丢失/静默损坏为零；已知限制有 UI 提示 |
 | P4 Alpha 候选发布 | 1–2 周 | A6 打包；全员冻结功能、修高优先级 bug；A5 安装与升级回归 | 干净 VM 安装/卸载通过；发布说明、兼容矩阵、签名/未签名策略和支持范围明确 |
@@ -66,12 +66,12 @@ P0 可并行，但 P1 依赖 A0/A1 的技术闸门；P2 三格式可并行；P3/
 - **XLSX：** 单元格选择、输入、复制粘贴、公式集、撤销重做、保存重开通过；公式引擎只承诺已列出的函数和运算符，其他公式保留原文并提示未计算。
 - **PPTX：** 幻灯片导航、现有形状文本编辑、对象移动/缩放、图片替换及保存重开通过；只读对象不被破坏且有可见提示。
 - **互通：** 每格式至少 10 份经许可的真实样本，覆盖 WPS 与 Microsoft Office 生成文件；执行“Office 原文件→本应用打开/编辑/保存→原 Office 重开”和反向“本应用输出→Office 保存→本应用重新打开”。样本不足时发布说明必须写明覆盖率和未验范围。
-- **质量门禁：** Windows CI 编译、格式、Clippy、单元/集成测试通过；关键 UI 自动化覆盖打开、编辑、保存、重新打开；无 P0/P1 未解决缺陷；所有提交有 `Validation:`。
+- **质量门禁：** Windows CI 编译、格式、Clippy、单元/集成测试通过；关键 UI 自动化覆盖打开、编辑、保存、重新打开；无 P0/P1 未解决缺陷；所有提交有 `Validation:`。当前 DOCX 的打开/编辑/保存/重开已由 `crates/tiangong-app` 的测试覆盖（不经窗口），只有按键转发与绘制留在无法自动化的那一侧；XLSX/PPTX 的同类覆盖要等各自视图落地。
 - **发布说明：** 明列格式版本、支持的平台、编辑功能、已知限制、样本覆盖、崩溃日志/反馈方式。使用“基础可用 Alpha”，不宣称“兼容全部 WPS/Office 功能”。
 
 ## 6. 当前已知风险与前置事项
 
-1. 桌面 UI crate 尚未建立，GPUI 尚无应用原型。crates.io 已恢复（`cargo info gpui` 可下载 `gpui 0.2.2`），A1 探针解析 709 crate 并成功构建，窗口与中文渲染已截图验证。中文 IME 候选窗、焦点往返、剪贴板、DPI 仍待人工验收。
+1. 桌面 UI 已建立：`crates/tiangong-app`（工作区成员，无 GUI 依赖，58 条测试）+ `apps/tiangong-desktop`（独立工作区，GPUI 0.2.2，`gui (windows)` CI job）。窗口可构建可启动，按键、UTF-16 输入与组合期状态都已接到模型上。中文 IME 候选窗、焦点往返、剪贴板、DPI 与文字渲染仍未经人眼验收，且没有截图。见 [AC](AC-desktop-app.md)。
 2. DOCX `Editor` 已有 `split_paragraph`/`merge_paragraph` 等结构编辑；但保真写回要求段落数量与导入时相同、顺序/身份不变，相关变化会返回 `UnsupportedFidelityEdit`。A2 已把这条边界做成 `tiangong-docx-adapter` 的显式拒绝（换行、段首退格、段尾删除、跨段替换），并把字符格式统一报为不支持；[phase1-p0-decisions.md §2.1](phase1-p0-decisions.md) 据此把首发承诺收窄为"段落内文本编辑"。要实现段落换行与粗体/斜体，必须先改保真写入与文本模型，不是加界面。
 3. XLSX 公式引擎已接入（`tiangong-formula`），28 个函数冻结、三态缓存写回完成、`#CIRC!` 不落盘。剩余缺口是整本重算（无依赖图增量）、结构编辑后引用不翻译、微软 Excel 未交叉验证。
 4. PPTX 已有形状文本/几何和图片替换 API，但无渲染器；A4 的坐标映射与命中测试已落地，静态渲染、旋转命中、占位符几何仍待做。

@@ -6,6 +6,8 @@
 - Baseline: `ebd2c80`；runner 结果记录于 `integration/phase3-gh` 的 `7f50027`
 - MSRV job: added on `wf/ci-msrv` (baseline `d85c94c`); see "Jobs and steps"
   and the separate validation subsection below.
+- `gui` job: added with the desktop window workspace (`apps/tiangong-desktop`);
+  see the `gui` subsection. It has not run on a runner yet.
 - Scope: CI configuration, dependency licence policy and documentation only; no
   `crates/*/src` or test file was modified.
 
@@ -31,9 +33,10 @@ Triggers: `push` and `pull_request`. `permissions: contents: read` for the whole
 workflow. `concurrency.group = ${{ github.workflow }}-${{ github.ref }}` with
 `cancel-in-progress: true`, so a new push cancels the run of the same ref.
 
-Three jobs: `check` (the stable matrix), `msrv` (the declared 1.85 minimum) and
-`licenses` (cargo-deny). They are independent, so a failure in one still reports
-the result of the other two.
+Jobs: `check` (the stable matrix), `gui` (the desktop window's separate
+workspace, Windows only), `msrv` (the declared 1.89 minimum), `advisories`
+(non-blocking) and `licenses` (cargo-deny). They are independent, so a failure in
+one still reports the result of the others.
 
 ## Jobs and steps
 
@@ -72,6 +75,43 @@ scripts — they are ordinary test targets and already run inside the test step:
   (`tests/support/office_samples.rs`, `tests/office_samples.rs`) and re-opened,
   so the test step exercises the import/edit/save round trip of a real package
   structure without needing a checked-in binary fixture.
+
+### `gui` (`windows-latest`)
+
+`apps/tiangong-desktop` is a workspace of its own (`[workspace]` in its
+`Cargo.toml`), with its own `Cargo.lock` and its own `deny.toml`. It cannot be a
+member of the root workspace: GPUI's dependency graph on
+`x86_64-pc-windows-gnu` is **489 packages** and carries BSD-2-Clause,
+BSD-3-Clause, ISC, CC0-1.0 and MPL-2.0, none of which the root policy allows on
+purpose. Adding them to the root allow list would widen the licence surface of
+every core crate; putting the window in the root workspace would also turn a
+3-second `cargo test --workspace` into linking a 700-package graphics stack.
+
+So this job exists for that workspace alone. Every step runs with
+`working-directory: apps/tiangong-desktop`, so the GUI `Cargo.lock` and
+`deny.toml` are the ones in force.
+
+| Step | Command | Covers |
+| --- | --- | --- |
+| Checkout | `actions/checkout@v4` | — |
+| Toolchain | `dtolnay/rust-toolchain@stable`, `components: rustfmt, clippy` | same stable toolchain as `check` |
+| Cache | `Swatinem/rust-cache@v2` with `shared-key: gui` and `workspaces: apps/tiangong-desktop -> target` | a cache of its own; the root lockfile is unrelated |
+| Format | `cargo fmt --all -- --check` | the GUI workspace only |
+| Lint | `cargo clippy --all-targets --locked -- -D warnings` | no `--workspace` here, because this workspace has exactly one member and `--all-targets` is what matters (GPUI's own lints are not in scope) |
+| Test | `cargo test --locked` | the four key-translation tests; rendering, IME and dialogs need a display and are manual acceptance items |
+| Release build | `cargo build --release --locked` | proves the window **links**, which `cargo check` does not — the first MSVC link of this crate happens on the runner, because the development machine's git-bash shadows MSVC's `link.exe` with the Unix `link` |
+| Licences | `cargo-deny-action@v2`, `check licenses bans`, `--all-features --manifest-path apps/tiangong-desktop/Cargo.toml --config apps/tiangong-desktop/deny.toml` | the GUI policy; `--config` is named explicitly so the root `deny.toml` can never be picked up by accident |
+
+Windows only: 0.1.0-alpha targets Windows alone, the input path implemented is
+`WM_CHAR`/`WM_IME_COMPOSITION` plus DirectWrite, and a Linux job would need
+X11/Wayland system libraries the runner does not ship.
+
+The GUI `deny.toml` differs from the root one only in its allow list: it adds
+BSD-2-Clause, BSD-3-Clause, ISC, CC0-1.0, MPL-2.0 and NCSA. The MPL-2.0 entry is
+the one worth recording: it arrives through `dwrote` (DirectWrite bindings),
+`cbindgen` and `option-ext`, MPL-2.0 §3.3 permits distributing a larger work that
+combines MPL-covered files with AGPL-3.0-only files, and the MPL files are
+unmodified dependencies rather than files this project edits.
 
 ### `msrv` (`ubuntu-latest`)
 
@@ -164,7 +204,8 @@ Notes:
 
 - No BSD-2-Clause/BSD-3-Clause crate is in the graph today; the identifier is
   intentionally not allowed, so introducing one is a review decision rather than
-  a silent pass. The same holds for ISC and MPL-2.0.
+  a silent pass. The same holds for ISC and MPL-2.0. The desktop window's
+  workspace is where that review happened: see `gui` above.
 - `r-efi` declares `MIT OR Apache-2.0 OR LGPL-2.1-or-later`; it is reachable only
   from a UEFI target, which is not in the graph, and on any other target its MIT
   alternative satisfies the policy. LGPL is therefore not allowed.

@@ -60,8 +60,9 @@ use unicode_segmentation::UnicodeSegmentation;
 /// Where a caret motion ends up.
 ///
 /// Up and down are deliberately absent: they need line breaking, which belongs
-/// to the layer that shapes text. A pointer or a shaped line reports its own
-/// position through [`EditRequest::SetSelection`] instead.
+/// to the layer that shapes text. A pointer, a vertical motion or a shaped line
+/// reports its own position through [`EditRequest::SetSelection`] and
+/// [`EditRequest::ExtendTo`] instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Motion {
     /// One grapheme cluster to the left, crossing into the previous paragraph.
@@ -109,6 +110,14 @@ pub enum EditRequest {
     Delete,
     /// Replaces the selection with a range reported by the view layer.
     SetSelection(TextRange),
+    /// Extends the selection to a position reported by the view layer.
+    ///
+    /// Unlike [`EditRequest::SetSelection`], which the window uses for a press,
+    /// this keeps the fixed end of the selection — the anchor — where it is, so
+    /// a pointer drag and a vertical motion both move only the caret's end. It
+    /// exists because [`Motion`] has no up or down: the renderer knows where the
+    /// next line puts the caret, and reports that position instead of a delta.
+    ExtendTo(TextPosition),
     /// Selects the whole document.
     SelectAll,
     /// Selects the caret's paragraph.
@@ -439,6 +448,7 @@ impl DocxAdapter {
             EditRequest::Backspace => self.backspace(),
             EditRequest::Delete => self.delete_forward(),
             EditRequest::SetSelection(range) => self.set_selection(range),
+            EditRequest::ExtendTo(position) => self.extend_to(position),
             EditRequest::SelectAll => Ok(self.select_all()),
             EditRequest::SelectParagraph => Ok(self.select_paragraph()),
             EditRequest::Move { motion, extend } => Ok(self.move_caret(motion, extend)),
@@ -524,6 +534,18 @@ impl DocxAdapter {
         }
         self.selection = range;
         self.anchor = None;
+        Ok(Outcome::new(false, self.selection))
+    }
+
+    /// Extends the selection to a position reported by the view layer.
+    fn extend_to(&mut self, position: TextPosition) -> Result<Outcome, Refusal> {
+        let caret = TextRange::caret(position);
+        if !self.range_is_valid(caret) {
+            return Err(Refusal::InvalidRange(caret));
+        }
+        let anchor = self.anchor.unwrap_or_else(|| self.focus());
+        self.anchor = Some(anchor);
+        self.selection = span(anchor, position);
         Ok(Outcome::new(false, self.selection))
     }
 

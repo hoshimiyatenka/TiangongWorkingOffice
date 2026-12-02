@@ -56,7 +56,7 @@ UI 不应只根据扩展名判断格式，也不应自行改变 Session 保存�
 
 拟议职责：
 
-- DOCX：段落/文本槽视图、选区映射、`EditCommand` 映射、撤销/重做；只有 fidelity writer 接受的编辑才显示为可保存能力。**已落地**：`crates/tiangong-docx-adapter` 实现这一层（`EditRequest`/`Refusal`/`EditCapabilities`，见 [Z](../workflows/Z-docx-adapter.md)），窗口层只需把按键映射成 `EditRequest` 并绘制 `Document` 的段落文本。
+- DOCX：段落/文本槽视图、选区映射、`EditCommand` 映射、撤销/重做；只有 fidelity writer 接受的编辑才显示为可保存能力。**已落地**：`crates/tiangong-docx-adapter` 实现这一层（`EditRequest`/`Refusal`/`EditCapabilities`，见 [Z](../workflows/Z-docx-adapter.md)）。**窗口层也已落地**：`crates/tiangong-app` 把按键、UTF-16 输入与组合期状态翻译成 `EditRequest`，`apps/tiangong-desktop` 只绘制 `App::view()` 的快照，规则与缺口见 [AC](../workflows/AC-desktop-app.md)。
 - XLSX：稀疏单元格视图、选择区域、输入/填充命令、公式计算状态与错误/未计算标记。
 - PPTX：画布对象/EMUs 到屏幕坐标的投影、选择和几何命令；核心结构以只读对象呈现。
 
@@ -80,7 +80,7 @@ UI 不应只根据扩展名判断格式，也不应自行改变 Session 保存�
 
 | 决策 | 当前建议 | 验收证据 |
 | --- | --- | --- |
-| UI framework | GPUI 0.2.2 已构建通过（709 crate），IME 契约与中文渲染已验证；继续用 GPUI，不再等待依赖 | Win11 真机 IME、焦点、缩放、剪贴板、渲染测试 |
+| UI framework | GPUI 0.2.2 已构建通过（709 crate），IME 契约与中文渲染已验证；**窗口层已按此选型落地**（`apps/tiangong-desktop`，独立工作区），继续用 GPUI | 本机窗口构建/启动 4 分钟无 stderr、4 条窗口测试、`gui (windows)` CI job；Win11 真机 IME 候选窗、DPI、剪贴板仍待人工验收 |
 | 事件/线程模型 | 用最小同步 adapter 打通；只有窗口卡顿测量证明需要时才异步化 | 输入与滚动响应基准、可取消的文件 I/O 设计 |
 | DOCX 可写范围 | 已定：段落内文本编辑；换行、拆分/合并、字符格式由 adapter 显式拒绝 | 支持/拒绝样例、错误 UI、保存失败时源文件哈希不变；[Z](../workflows/Z-docx-adapter.md) 的 35 条测试 |
 | XLSX 公式名单/缓存 | 按 §5；函数逐项冻结 | 真实 WPS/Excel 公式样例与计算一致性记录 |
@@ -97,7 +97,8 @@ UI 不应只根据扩展名判断格式，也不应自行改变 Session 保存�
 
 - 已核对 `crates/tiangong-session/src/session.rs` 与 `lib.rs` 的真实方法/状态文档。
 - 已核对 DOCX `Editor`/fidelity writer、XLSX 公式写入规则、PPTX 导出 API 与渲染边界。
-- 此 RFC 无代码和运行时测试。P0 判定为**条件通过**：A1/A3/A6 本机可验证部分已有证据，A2/A4/A5/A6 仍有未完成项，见 [P0 决策记录](../workflows/phase1-p0-decisions.md)。
+- 此 RFC 本身无代码和运行时测试；实现它的 `crates/tiangong-app` 有 58 条测试（UTF-16 桥、组合期、保存、关闭策略、视图快照、按键表），窗口工作区另有 4 条按键翻译测试，见 [AC](../workflows/AC-desktop-app.md)。
+- P0 判定为**条件通过**：A1/A3/A6 本机可验证部分已有证据，A2/A4/A5/A6 仍有未完成项，见 [P0 决策记录](../workflows/phase1-p0-decisions.md)。
 - 已按 A3 spike 结果确认：IronCalc 可求值四则/引用/范围/错误/跨表，循环引用返回 `#CIRC!`（与 Excel 不同，须映射为"未计算"）；函数语义可行但许可与缓存模型未落地。
 
 ## 9. Benchmarks
@@ -106,11 +107,16 @@ n/a — 这是接口骨架，没有运行时实现。P0 UI/公式 spike 需补�
 
 ## 10. Known limitations
 
-- RFC 尚未批准，具体 enum/trait、线程与异步方案都未定。
-- GPUI 与公式依赖现已可获取并构建，A1 窗口与中文渲染已截图验证；真实 IME 候选窗、DPI、剪贴板仍需人工验收。
+- RFC 尚未批准为稳定 API，具体 enum/trait 的最终形态与异步方案仍可按实现反馈调整；`crates/tiangong-app` 与 `apps/tiangong-desktop` 是它的第一份实现。
+- 窗口层已可构建、可启动，但**没有截图与人工验收**：文字渲染、光标位置、输入法候选窗位置、DPI 100/150/200、剪贴板往返都还没被人眼确认。
+- 组合期状态在文档之外，提交才写文档；但组合串内部的选区（`new_selected_range`）未绘制，画成一整段下划线、光标在末尾。
+- 对话框（打开/另存为/未保存确认）是 `rfd` 的阻塞调用，打开期间窗口不重绘；改非阻塞需要平台回调加一次重画。
+- 文本视图一段一行、无软换行、无滚动，超长行被裁掉；上/下移动因此等于段落移动。
+- 没有撤销合并：一次字符消息一条撤销事务，连续输入后 `Ctrl+Z` 只退一个字符。
 - 公式许可（IronCalc 依赖图的 `BSL-1.0` 等）与缓存三态模型未落地，公式功能暂时只能只读/未计算。
 - PPTX 画布坐标映射与命中测试尚未开始；占位符无自有 `<a:xfrm>`，对其设置几何会返回 `Unsupported`。
 
 ## 11. Affected files
 
 - 新增：`docs/architecture/phase1-desktop-interface-rfc.md`（本文档）。
+- 后续实现轮次修改本文档：§3.3 DOCX 条、§6 UI framework 行、§8 Tests、§10 Known limitations。

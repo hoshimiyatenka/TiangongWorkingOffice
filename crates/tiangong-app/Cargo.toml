@@ -1,0 +1,32 @@
+[package]
+name = "tiangong-app"
+description = "Window-independent application model for Tiangong Office: tab strip, editable text pane, keymap and UTF-16 input bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+# AGPL-3.0-only, this workspace; the tab and close policy this model drives.
+tiangong-shell = { version = "0.1.0", path = "../tiangong-shell" }
+# AGPL-3.0-only, this workspace; the DOCX editor the pane wraps.
+tiangong-docx = { version = "0.1.0", path = "../tiangong-docx" }
+# AGPL-3.0-only, this workspace; caret, selection and the persistable edit set.
+tiangong-docx-adapter = { version = "0.1.0", path = "../tiangong-docx-adapter" }
+# AGPL-3.0-only, this workspace; `DocumentFormat` and the save state shown in the
+# status line.
+tiangong-session = { version = "0.1.0", path = "../tiangong-session" }
+# MIT OR Apache-2.0; grapheme segmentation, the unit DOCX offsets count in.
+# Already in the dependency graph through tiangong-docx-adapter.
+unicode-segmentation = "1.12.0"
+
+[dev-dependencies]
+# MIT OR Apache-2.0; temporary directories for the open/save tests.
+tempfile = "3.20.0"
+# MIT; the tests build their own minimal OOXML packages.
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+
+[lints.rust]
+unsafe_code = "forbid"

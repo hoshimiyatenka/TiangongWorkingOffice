@@ -1,6 +1,6 @@
 # 兼容性矩阵
 
-- 基线：`9d734d8`（分支 `phase1-p0-offline`；A2/A5/A6 的落地见 [Z](../workflows/Z-docx-adapter.md)、[AA](../workflows/phase1-office-acceptance.md)、[AB](../workflows/phase1-windows-installer.md)）
+- 基线：`9a9b49f`（分支 `phase1-p0-offline`；A2/A5/A6 的落地见 [Z](../workflows/Z-docx-adapter.md)、[AA](../workflows/phase1-office-acceptance.md)、[AB](../workflows/phase1-windows-installer.md)，窗口层的落地见 [AC](../workflows/AC-desktop-app.md)）
 - 作用：按 crate 汇总公开 API 面、支持的格式、保存/写回能力与 DOCX 可编辑范围，并列出平台、MSRV、依赖许可和不支持项。
 - 依据：各 crate 的 `src/lib.rs` 导出、`Cargo.toml`、`Cargo.lock`、`deny.toml`、[docx-editable-scope.md](docx-editable-scope.md) 与对应工作流报告。未执行或未记录的验证不写成结论。
 
@@ -13,7 +13,8 @@
 | MSRV | `rust-version = "1.89"`；CI `msrv` job（ubuntu-latest，Rust 1.89.0，`cargo check --workspace --all-targets --locked`）；本机已装 1.89 并实测通过 | 同上 |
 | 许可 | `AGPL-3.0-only`（仅第 3 版）+ 第 7(b) 节署名条款 | `Cargo.toml`、[LICENSE](../../LICENSE)、[LICENSE-ATTRIBUTION.md](../../LICENSE-ATTRIBUTION.md) |
 | resolver | 3 | `Cargo.toml` |
-| 工作区成员 | `tiangong-docx`、`tiangong-docx-adapter`、`tiangong-xlsx`、`tiangong-formula`、`tiangong-pptx`、`tiangong-canvas`、`tiangong-session`、`tiangong-shell`、`tiangong-cli` | `Cargo.toml` |
+| 工作区成员 | 10 项：`tiangong-app`、`tiangong-canvas`、`tiangong-cli`、`tiangong-docx`、`tiangong-docx-adapter`、`tiangong-formula`、`tiangong-pptx`、`tiangong-session`、`tiangong-shell`、`tiangong-xlsx` | `Cargo.toml` |
+| 工作区外成员 | `apps/tiangong-desktop`：独立工作区（自带 `Cargo.lock` 与 `deny.toml`），不进根工作区的测试与许可审计面 | 同上、[AC](../workflows/AC-desktop-app.md) |
 | CI 平台 | `windows-latest`、`ubuntu-latest` | [.github/workflows/ci.yml](../../.github/workflows/ci.yml) |
 | 本机特殊要求 | Windows 构建需 `RUSTFLAGS='-C link-arg=-LD:/001_TiangongWorkingOffice/target/mingw-shim'`；CI 不使用该垫片 | 各工作流 `Validation` 小节、`ci.yml` 注释 |
 
@@ -26,8 +27,10 @@
 | 结构编辑 | DOCX 编辑器可在内存中拆分/合并段落；保真写回拒绝段落数量、身份或顺序变化 | 是：行列增删、工作表增删改名（公式文本不随引用平移） | 是：幻灯片删除/排序/复制、图片字节替换 |
 | 保真写回 | 是（只重写变化的 `<w:t>`，其余部件逐字节复制） | 是（只重写脏工作表/工作簿/关系/内容类型部件） | 是（只重写脏幻灯片/演示文稿部件） |
 | 新建最小包 | 是（纯文本 DOCX，`write_new_docx` / `write_as_new_docx`） | 否 | 否 |
-| 渲染/GUI | 否 | 否 | 否 |
+| 渲染/GUI | 窗口层有文本视图（一段一行、固定行高、无换行无滚动），未人工验收 | 仅占位视图（保存/另存为可用） | 仅占位视图（保存/另存为可用） |
 | 无 GUI 的命令/视图层 | `tiangong-docx-adapter`：段落文本视图、字素光标与选区、可保存编辑集（换行与字符格式显式拒绝） | `tiangong-formula`：28 个冻结函数、三态缓存写回 | `tiangong-canvas`：EMU → 幻灯片空间 → 逻辑空间、命中测试 |
+| 无 GUI 的应用层 | `tiangong-app`：标签栏、可编辑文本面板、UTF-16 输入桥、组合期状态、按键表、视图快照（58 条测试） | 同左 | 同左 |
+| 窗口层 | `apps/tiangong-desktop`（独立工作区）：GPUI 0.2.2 窗口、标签/工具栏/状态栏、`handle_input` 绑定、原生文件对话框 | 同左；渲染与 IME 未人工验收 | 同左；仅 Windows |
 | 真实 Office 重开验收 | WPS Writer 侧已脚本化通过（2026-12-02，见 [D](../workflows/D-office-acceptance.md)；本机 `Word.Application` 由 WPS 注册，Microsoft Word 侧仍需外部机器） | 未执行 | 未执行 |
 
 格式识别由 `tiangong-session` 负责：扩展名只是线索，以 `[Content_Types].xml` 的主部件内容类型为准；`.doc`/`.xls`/`.ppt` 旧二进制格式在读取前拒绝；`.docm`、`.xlsb` 等会被识别为对应家族但导入失败（见 [M-session.md](../workflows/M-session.md)）。`tiangong-docx` 也能导入严格 OOXML 关系/元素命名空间；XLSX/PPTX 按本地名匹配 transitional 与 strict 元素。
@@ -82,8 +85,11 @@
 | `tiangong-shell` | `Shell`（`open`/`close`/`resolve_close`/`save`/`save_as`/`revert`/`mark_modified`）、`SessionId`、`Capabilities`、`CloseOutcome`、`CloseDecision`、`ShellEvent`、`ShellError`、`OpenError`/`OpenFailure` | 只经 `Session::save`/`save_as` | [Y](../workflows/Y-shell-commands.md) |
 | `tiangong-formula` | `recalculate(&mut EditableWorkbook)`、`SUPPORTED_FUNCTIONS`（28 个）、`Recalculation`、`FormulaError` | 否；写回经 `tiangong-xlsx` 的缓存接口 | [W](../workflows/W-a3-formula-adapter.md) |
 | `tiangong-canvas` | `Viewport`、幻灯片/逻辑空间坐标与命中测试 | 否 | [X](../workflows/X-canvas-coordinates.md) |
+| `tiangong-app` | `App`（`open`/`command`/`can`/`view`/`save`/`close`/`resolve_close`/替换与组合接口）、`Command`、`Effect`、`Notice`、`DocxPane`、`DisplayText`、`AppView` 一族、`Key`/`KeyPress`/`command_for`、`text` 模块的 UTF-16 桥 | 只经 `Shell` → `Session::save`/`save_as` | [AC](../workflows/AC-desktop-app.md) |
 
-四个 crate 都只依赖本工作区的格式 crate（`tiangong-docx-adapter` 另需已在依赖图中的 `unicode-segmentation`），没有新增第三方包，也没有渲染器。
+这五个 crate 都只依赖本工作区的格式 crate（`tiangong-docx-adapter` 与 `tiangong-app` 另需已在依赖图中的 `unicode-segmentation`），没有新增第三方包，也没有渲染器。
+
+窗口层 `apps/tiangong-desktop` 不在同一个工作区：它依赖 `gpui 0.2.2` 与 `rfd 0.18.0`（Windows 目标下 489 个包，含 BSD 系与 MPL-2.0），因此拥有独立的 `Cargo.lock`、独立的 `deny.toml` 与独立的 CI job。根工作区的十项成员与上述许可审计面不因它改变。
 
 ## 4. DOCX 可编辑范围矩阵（12 项）
 
@@ -127,7 +133,7 @@
 ## 6. 不支持 / 已知限制（跨 crate 汇总）
 
 - **会话层已覆盖三格式保存**：`Session::save`/`save_as` 对 DOCX/XLSX/PPTX 都调用各自 crate 的保真写入；XLSX/PPTX 仍没有“新建最小包”，`save_as_new_docx` 仅限 DOCX。
-- **没有 GUI**：工作区没有窗口、输入法、排版渲染或桌面 GUI 产物；CLI 是唯一可执行前端。`tiangong-shell`、`tiangong-docx-adapter` 与 `tiangong-canvas` 提供无 GUI 的决策层，桌面安装脚本已存在但默认载荷路径仍构不出（没有桌面 crate）。
+- **窗口层已有最小实现，但未人工验收**：`apps/tiangong-desktop` 能启动窗口、打开/保存 DOCX、编辑正文、拖选、粘贴与组合输入；但没有任何截图，光标位置、DPI、输入法候选窗、剪贴板与指针精度都还没有人眼确认。XLSX/PPTX 在该窗口里只有占位视图（保存与另存为可用，编辑不可用）。窗口是独立工作区，根工作区的测试与许可审计面不包含 GPUI。
 - **DOCX alpha 不提供段落换行与字符格式**：`tiangong-docx-adapter` 对换行、段首退格、段尾删除、跨段替换与粗体/斜体/下划线/字号统一返回 `Refusal`，因为保真写回要求段落数量与身份顺序不变、`TextRun` 也没有 run 属性可写（见 [Z](../workflows/Z-docx-adapter.md)）。
 - **DOCX 不编辑修订、字段与目录**（第 11–12 项）；图片、绘图、公式只保留不编辑；超链接目标、书签名称、列表层级、表格结构、页眉页脚/注释/批注的结构与元数据都只读。
 - **真实 Office 验收只有 WPS 一侧**：2026-12-02 在本机用 `scripts/office/wps-acceptance.ps1` 对确定性合成 DOCX 完成了一次脚本化重开+另存并通过（文本、样式、表格、图片、域、修订均保留，见 [D](../workflows/D-office-acceptance.md)）。本机没有安装 Microsoft Word，`Word.Application` 由 WPS Office 注册，因此 `word-acceptance.ps1` 的通过结果不能算作 Word 验收；Word 侧与跨应用重开仍需外部机器。XLSX/PPTX 没有对应验收脚本。

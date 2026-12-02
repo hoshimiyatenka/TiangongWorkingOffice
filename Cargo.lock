@@ -785,6 +785,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tiangong-app"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "tiangong-docx",
+ "tiangong-docx-adapter",
+ "tiangong-session",
+ "tiangong-shell",
+ "unicode-segmentation",
+ "zip",
+]
+
+[[package]]
 name = "tiangong-canvas"
 version = "0.1.0"
 dependencies = [

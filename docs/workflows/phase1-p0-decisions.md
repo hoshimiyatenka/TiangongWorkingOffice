@@ -11,7 +11,7 @@ ZIP/MSRV/CI 已完成；**当前不能宣布完整 P0 通过**。判定为**条�
 
 | 项 | 状态 | 能否对外承诺 |
 | --- | --- | --- |
-| A1 桌面壳技术可行性 | 可行 | 不能承诺真实 IME/DPI 体验，直到人工验收 |
+| A1 桌面壳 | 决策层与窗口层均已落地（`tiangong-shell` + `tiangong-app` + `apps/tiangong-desktop`） | 不能承诺真实 IME/DPI/剪贴板体验，直到人工验收 |
 | A2 DOCX 结构写回范围 | 已定：不做结构写回 | 只能承诺"现有段落内文本编辑"；换行与字符格式在 adapter 层被显式拒绝 |
 | A3 公式引擎 | 语义可行，已接线 | 只能承诺 28 个冻结函数，不能承诺全部公式 |
 | A4 PPTX 画布 | 坐标映射与命中已落地 | 无渲染，仍不承诺画布编辑 |
@@ -86,7 +86,7 @@ ZIP/MSRV/CI 已完成；**当前不能宣布完整 P0 通过**。判定为**条�
 
 | 项 | owner | 状态 | 已完成证据 | 剩余证据 |
 | --- | --- | --- | --- | --- |
-| A1 桌面壳 | A1 | 决策层已落地，窗口层待人工验收 | 709 crate 构建成功；8 条 `TextBuffer` 单测通过；窗口 700×420 截图中文正常；gpui `EntityInputHandler` 8 方法契约已核对；`crates/tiangong-shell` 25 条 tab/关闭/保存测试通过（见 [Y](Y-shell-commands.md)） | 真实微软拼音/搜狗候选窗、焦点往返、剪贴板、DPI 100/150/200 人工验收；`bounds_for_range` 接 `ShapedLine`；Shell 与 GPUI 事件的绑定 |
+| A1 桌面壳 | A1 | 决策层与窗口层均已落地，待人工验收 | 709 crate 构建成功；窗口截图中文正常（探针）；gpui `EntityInputHandler` 8 方法契约已核对；`crates/tiangong-shell` 25 条 tab/关闭/保存测试通过（见 [Y](Y-shell-commands.md)）；`crates/tiangong-app` 58 条应用层测试 + `apps/tiangong-desktop` 可构建可启动（见 [AC](AC-desktop-app.md)） | 真实微软拼音/搜狗候选窗、焦点往返、剪贴板、DPI 100/150/200 人工验收；换行与滚动；非阻塞对话框；XLSX/PPTX 视图 |
 | A2 DOCX 写回 | A2 | 决策层已落地，范围冻结 | `crates/tiangong-docx-adapter`：段落文本视图、字素级光标/选区、8 类命令、能力声明、35 条测试；换行/合并/字符格式显式拒绝并有测试（见 [Z](Z-docx-adapter.md)） | 结构写回（换行、拆分、合并）与字符格式需要格式核心改造；窗口绑定仍缺 |
 | A3 XLSX 公式 | A3 | 已接线并交叉验证 | 39 函数验证；许可审查完成（`deny.toml` 无需改动）；28 函数冻结并由 contract test 锁定；三态缓存写回已实现（`tiangong-formula`，354 测试全绿）；WPS 重开交叉验证通过（6 计算 + 1 未支持，`msrv 1.89` CI 全绿） | 增量重算；结构编辑后的引用翻译；微软 Excel 交叉验证 |
 | A4 PPTX 画布 | A4 | 坐标映射与命中测试已落地 | `crates/tiangong-canvas` 16 条手算样例；组合子空间缩放解析；占位符报继承几何 | 静态画布渲染；旋转参与命中；版式占位符几何解析；多层组路径 |
@@ -113,7 +113,7 @@ ZIP/MSRV/CI 已完成；**当前不能宣布完整 P0 通过**。判定为**条�
 
 1. **文档状态收敛**（本记录 + 修正 `phase1-desktop-release-plan.md:72`、`phase1-desktop-interface-rfc.md:100`、`docs/README.md:58`）。
 2. **范围决策关闭**：DOCX 只承诺现有段落内编辑（已完成）；XLSX 冻结函数名单与三态缓存（已完成）；IronCalc 许可审查（已完成，`deny.toml` 无需改动）；PPTX 坐标映射（已完成，见 [X](X-canvas-coordinates.md)）。
-3. **P1 骨架并行启动**：A1 Shell 决策层（已完成，见 [Y](Y-shell-commands.md)）、A2 DOCX adapter 与受限编辑集（已完成，见 [Z](Z-docx-adapter.md)）、A3 公式 adapter 与 contract tests（已完成，见 [W](W-a3-formula-adapter.md)）、A4 静态画布与命中测试（坐标与命中已完成，渲染未做，见 [X](X-canvas-coordinates.md)）、A5 样本采集（登记表与检查已落地，样本数量未达标，见 [AA](phase1-office-acceptance.md)）、A6 GUI 安装脚本（已完成，见 [AB](phase1-windows-installer.md)）。剩余的是窗口层：桌面 app crate、GPUI 绑定、文件对话框、IME/DPI 人工验收。
+3. **P1 骨架并行启动**：A1 Shell 决策层（已完成，见 [Y](Y-shell-commands.md)）、A2 DOCX adapter 与受限编辑集（已完成，见 [Z](Z-docx-adapter.md)）、A3 公式 adapter 与 contract tests（已完成，见 [W](W-a3-formula-adapter.md)）、A4 静态画布与命中测试（坐标与命中已完成，渲染未做，见 [X](X-canvas-coordinates.md)）、A5 样本采集（登记表与检查已落地，样本数量未达标，见 [AA](phase1-office-acceptance.md)）、A6 GUI 安装脚本（已完成，见 [AB](phase1-windows-installer.md)）。窗口层也已落地（`Ti.UI.1`）：应用状态机 `crates/tiangong-app` + GPUI 窗口 `apps/tiangong-desktop` + 文件对话框，见 [AC](AC-desktop-app.md)；剩余的是 IME/DPI/剪贴板/渲染的人工验收。
 4. A0 独占根 `Cargo.toml`、`Cargo.lock`、应用入口与跨模块接口；依赖统一由 A0 合并，其他 agent 不改锁文件。
 
 P1 退出条件见 [phase1-desktop-release-plan.md §4](phase1-desktop-release-plan.md) 与下文：
@@ -126,16 +126,22 @@ P1 退出条件见 [phase1-desktop-release-plan.md §4](phase1-desktop-release-p
 - 至少一组每格式真实 WPS 往返样本。
 - CI 保持 Windows/Linux、Rust 1.89、licenses、advisories 全绿。
 
+- P1 退出条件里的"GUI 能打开三种格式并显示统一错误""DOCX 只暴露已验证可写回的编辑集"已由 [AC](AC-desktop-app.md) 覆盖；XLSX/PPTX 目前只有占位视图，其编辑退出条件仍未达成。
+
 ## 6. Tests / Verified
 
-本轮改动为 A2/A5/A6 的代码与文档；下列数字是本轮实际重跑的结果（Windows，`RUSTFLAGS` 带 MinGW 垫片）：
+本轮（A1 窗口层）在根工作区重跑：
 
-- `cargo test --workspace --locked` → 436 passed, 0 failed（395 + A2 的 35 + A5 的 6）
+- `cargo test --workspace --locked` → **497 passed, 0 failed**（436 + `tiangong-app` 58 + `tiangong-docx-adapter` 3）
 - `cargo clippy --workspace --all-targets --locked -- -D warnings` → exit 0
 - `cargo fmt --all -- --check` → exit 0
 - `cargo +1.89.0-x86_64-pc-windows-gnu check --workspace --all-targets --locked` → exit 0
-- `sh scripts/check-docs.sh` → 35 files, 195 relative links, 0 broken
-- Inno Setup 编译 + 静默安装/卸载 → 全部 exit 0（见 [AB](phase1-windows-installer.md)）
+- `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --locked` → exit 0
+- `sh scripts/check-docs.sh` → 0 broken links
+
+窗口工作区（`apps/tiangong-desktop`）：`cargo fmt --check`、`cargo clippy --all-targets -D warnings`、`cargo test`（4 passed）、`cargo build`、`cargo deny check licenses bans`（`bans ok, licenses ok`）全部通过；以一份真实 DOCX 启动进程存活 4 分钟、stdout/stderr 均 0 字节，但**没有截图**。
+
+A2/A5/A6 轮次的记录保留如下（当时数字）：`cargo test` 436 passed（395 + A2 的 35 + A5 的 6）、`check-docs` 35 files / 195 links；Inno Setup 编译与静默安装/卸载全 exit 0（见 [AB](phase1-windows-installer.md)）。
 
 ## 7. Benchmarks
 
@@ -143,7 +149,9 @@ n/a — 决策记录，无运行时测量。
 
 ## 8. Known limitations
 
-- A1 的真实 IME/DPI/剪贴板验收、A6 的干净 VM 安装无法由本记录替代。
+- A1 的真实 IME/DPI/剪贴板验收、A6 的干净 VM 安装无法由本记录替代；窗口层虽已可启动，但没有截图与人眼确认。
+- 窗口层只有 DOCX 视图：XLSX/PPTX 打开后显示占位面板并拒绝编辑；文本一段一行、无换行无滚动；对话框阻塞；无撤销合并。
+- `gui (windows)` CI job 首次运行未经验证：本机 MSVC 链接被 git-bash 的 `/usr/bin/link` 遮蔽，窗口的 MSVC 链接第一次由 CI 完成。
 - XLSX 函数名单已冻结为 28 个并由 contract test 锁定；交叉验证仍只有一份 WPS 工作簿，微软 Excel 未验。
 - A2 只覆盖段落内文本编辑；换行、拆分/合并、字符格式被显式拒绝，尚未实现。
 - 微软 Office 侧完全没有样本与证据；本机也没有 WPS，无法补采。
@@ -156,3 +164,4 @@ n/a — 决策记录，无运行时测量。
 - 修改：`docs/README.md`（advisory/MSRV 旧描述、U 行状态）。
 - 修改：`docs/workflows/phase1-p0-gates.md`（指向本决策记录）。
 - 后续轮次（A2/A5/A6 落地）修改本记录的：§1 状态表、§2.1 可写范围、§2.5 样本现状、§3 A2/A5/A6 行、§5 第 3 步、§6 测试数字、§8 限制。
+- 后续轮次（A1 窗口层落地）修改本记录的：§1 A1 行、§3 A1 行、§5 第 3 步、§5 退出条件附注、§6 测试数字、§8 限制。

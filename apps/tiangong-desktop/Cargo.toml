@@ -1,0 +1,42 @@
+[package]
+name = "tiangong-desktop"
+description = "Tiangong Office desktop application: the GPUI window around the window-independent application model"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "AGPL-3.0-only"
+authors = ["hoshimiyatenka"]
+repository = "https://github.com/hoshimiyatenka/TiangongWorkingOffice"
+publish = false
+
+# This crate is deliberately **not** a member of the root workspace.
+#
+# GPUI brings ~700 packages into the graph, including 3 under MPL-2.0
+# (`dwrote`, `cbindgen`, `option-ext`) and a dozen under BSD/ISC. The root
+# `deny.toml` lists neither on purpose, so that adding one is a visible decision
+# rather than a silent drift in the audited graph. Keeping the window in its own
+# workspace leaves the root `cargo deny check licenses` graph exactly as reviewed,
+# keeps `cargo test --workspace` free of a GUI toolkit, and lets this crate be
+# built on the one platform it targets.
+[workspace]
+
+[[bin]]
+name = "tiangong-office"
+path = "src/main.rs"
+
+[dependencies]
+# Apache-2.0; the window, GPU surface and text shaping.
+gpui = "0.2.2"
+# MIT OR Apache-2.0; native open/save/message dialogs. `default-features = false`
+# keeps the Linux backend out of a Windows-only crate.
+rfd = { version = "0.18.0", default-features = false }
+# AGPL-3.0-only, this workspace; every rule the window obeys lives there.
+tiangong-app = { version = "0.1.0", path = "../../crates/tiangong-app" }
+tiangong-session = { version = "0.1.0", path = "../../crates/tiangong-session" }
+tiangong-shell = { version = "0.1.0", path = "../../crates/tiangong-shell" }
+
+[lints.rust]
+# A window toolkit is where `unsafe` normally creeps in. This crate has none:
+# GPUI and `rfd` keep their platform calls behind safe APIs, and this rule keeps
+# it that way.
+unsafe_code = "forbid"

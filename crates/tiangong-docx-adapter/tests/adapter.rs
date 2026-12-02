@@ -719,3 +719,53 @@ fn moving_backwards_reports_the_moving_end_as_the_caret() {
         "the caret follows the focus, not the anchor"
     );
 }
+
+#[test]
+fn extending_to_a_position_keeps_the_anchor_where_it_was() {
+    let mut adapter = adapter(&["abcdef", "ghijkl"]);
+    // A press places the caret; a drag then reports absolute positions.
+    move_to(&mut adapter, 0, 2);
+    adapter
+        .execute(EditRequest::ExtendTo(at(1, 3)))
+        .expect("the position is inside the document");
+    assert_eq!(adapter.selection(), range((0, 2), (1, 3)));
+    assert_eq!(adapter.caret(), at(1, 3));
+
+    // A second report from the same drag extends from the same anchor, which
+    // `SetSelection` would not do: it would treat the previous end as the anchor.
+    adapter
+        .execute(EditRequest::ExtendTo(at(0, 5)))
+        .expect("the position is inside the document");
+    assert_eq!(adapter.selection(), range((0, 2), (0, 5)));
+    assert_eq!(adapter.caret(), at(0, 5));
+}
+
+#[test]
+fn extending_past_the_document_is_refused_without_moving_the_selection() {
+    let mut adapter = adapter(&["abcdef"]);
+    move_to(&mut adapter, 0, 4);
+    assert_eq!(
+        adapter.execute(EditRequest::ExtendTo(at(3, 0))),
+        Err(Refusal::InvalidRange(TextRange::caret(at(3, 0))))
+    );
+    assert_eq!(adapter.selection(), range((0, 4), (0, 4)));
+    assert_eq!(adapter.caret(), at(0, 4));
+}
+
+#[test]
+fn a_vertical_motion_expressed_as_an_extension_keeps_the_direction() {
+    let mut adapter = adapter(&["abcd", "efgh"]);
+    // Down to the second paragraph, then extend back up: the caret must stay at
+    // the top, which is what repeated shift-up needs to keep selecting upwards.
+    move_to(&mut adapter, 1, 2);
+    adapter.execute(EditRequest::ExtendTo(at(0, 1))).unwrap();
+    assert_eq!(adapter.selection(), range((0, 1), (1, 2)));
+    assert_eq!(adapter.caret(), at(0, 1));
+    adapter.execute(EditRequest::ExtendTo(at(0, 3))).unwrap();
+    assert_eq!(adapter.selection(), range((0, 3), (1, 2)));
+    assert_eq!(
+        adapter.caret(),
+        at(0, 3),
+        "the moving end followed the report while the anchor stayed at (1, 2)"
+    );
+}

@@ -1,15 +1,15 @@
 # 天工 Office 文档索引与工作流状态
 
-- 基线：`9d734d8`（分支 `phase1-p0-offline`；其后的文档与 P1 证据提交逐项记录在下方状态表）
+- 基线：`9a9b49f`（分支 `phase1-p0-offline`；其后的文档与 P1 证据提交逐项记录在下方状态表）
 - 作用：汇总仓库的 crate 结构、工作流 A–AB 的实际状态、现有文档入口和验证证据位置。状态只依据本基线已有的代码、文档与提交记录；没有记录的事项标为“未记录”，不推断为已完成。
 
 ## 1. 仓库定位
 
-天工 Office 是用 Rust 开发的开源桌面办公套件，目标格式为 DOCX、XLSX 和 PPTX，首发平台为 Windows 11 x64（见[仓库说明](../README.md)）。当前基线交付的是**无界面的文档核心**：DOCX 文本导入/编辑/保真写回，XLSX 与 PPTX 导入、编辑与保真写回（含明确的结构编辑边界），文件会话层和命令行前端。桌面界面（GPUI）、数据库、云同步与协作尚未开始。
+天工 Office 是用 Rust 开发的开源桌面办公套件，目标格式为 DOCX、XLSX 和 PPTX，首发平台为 Windows 11 x64（见[仓库说明](../README.md)）。当前基线交付的是**文档核心 + 最小桌面窗口**：DOCX 文本导入/编辑/保真写回，XLSX 与 PPTX 导入、编辑与保真写回（含明确的结构编辑边界），文件会话层、命令行前端，以及一个不含业务判断的 GPUI 窗口——它只负责绘制、按键转发和平台输入契约，所有能改/不能改的判断都在无 GUI 的 `tiangong-app` 里。XLSX/PPTX 在该窗口里只有占位视图；排版渲染、数据库、云同步与协作尚未开始。
 
 ## 2. Crate 地图
 
-工作区共 9 个成员（`Cargo.toml`，resolver 3，edition 2024，MSRV 1.89）。
+工作区共 10 个成员（`Cargo.toml`，resolver 3，edition 2024，MSRV 1.89）。桌面窗口 `apps/tiangong-desktop` **不在**工作区内：它依赖 GPUI 与 `rfd`，拥有独立的 `Cargo.lock` 与 `deny.toml`，理由见 [AC](workflows/AC-desktop-app.md)。
 
 | Crate | 职责 | 模块文档 |
 | --- | --- | --- |
@@ -21,7 +21,10 @@
 | `tiangong-canvas` | PPTX 画布坐标：EMU → 幻灯片空间 → 逻辑空间，命中测试与组合子空间缩放 | [X-canvas-coordinates.md](workflows/X-canvas-coordinates.md) |
 | `tiangong-session` | 格式识别、打开/修改/保存状态、DOCX/XLSX/PPTX 三格式保真保存与另存、恢复、最近文件、自动保存接口、占用探测 | [M-session.md](workflows/M-session.md) |
 | `tiangong-shell` | 无 GUI 的 Shell 决策层：tab 身份、能力、关闭策略、保存结果与事件 | [Y-shell-commands.md](workflows/Y-shell-commands.md) |
+| `tiangong-app` | 无 GUI 的应用层：标签栏与文本面板的视图快照、UTF-16 与字素坐标桥、输入法组合期状态、按键表、命令与 `Effect` | [AC-desktop-app.md](workflows/AC-desktop-app.md) |
 | `tiangong-cli` | `tiangong` 命令行的 `inspect`/`verify`/`hash`/`export`/`replace`/`benchmark`/`validate`/`import`；`export` 支持三种格式，`validate` 三格式内存往返 | [N-cli.md](workflows/N-cli.md) |
+
+工作区外还有一个可执行前端：`apps/tiangong-desktop`（二进制 `tiangong-office`，独立工作区），GPUI 窗口，标签栏/工具栏/文本面板/状态栏 + 原生文件对话框；渲染与 IME 仍属人工验收项，见 [AC](workflows/AC-desktop-app.md)。
 
 Office 验收样本登记在 `tests/office-fixtures/manifest.tsv`，覆盖与缺口见 [phase1-office-acceptance.md](workflows/phase1-office-acceptance.md)。
 
@@ -42,7 +45,7 @@ Office 验收样本登记在 `tests/office-fixtures/manifest.tsv`，覆盖与缺
 | L | PPTX 编辑：文本替换、形状几何、幻灯片增删排序、图片替换、保真另存 | `done` | `ffaba58`；[L-pptx-edit.md](workflows/L-pptx-edit.md) |
 | M | 格式识别与会话管理 | `done` | `ea4ed9e`，三格式保存接线 `82a55b2`；[M-session.md](workflows/M-session.md) |
 | N | 命令行与无界面验证前端 | `done`（仅本地验证；无 Office 产物、无 GUI） | `0c414e4`、`358a804`，三格式导出/校验 `82a55b2`；[N-cli.md](workflows/N-cli.md) |
-| O / P | 桌面前端（窗口、输入法、工具栏等） | `pending`：工作区没有 GUI crate | 未记录 |
+| O / P | 桌面前端（窗口、输入法、工具栏等） | `partial`：窗口、工具栏与输入绑定已落地（`apps/tiangong-desktop`）；XLSX/PPTX 视图、换行与滚动、IME/DPI 人工验收未做 | [AC](workflows/AC-desktop-app.md) |
 | Q | 持续集成与依赖许可策略 | `done`：Windows/Linux、Rust 1.89 MSRV、licenses/bans 与非阻塞 advisories 均已在 `aee81b9` 远端通过 | `78abe85`、`af36c34`、`8069b4a`、`7f50027`；[Q-ci.md](workflows/Q-ci.md)、[.github/workflows/ci.yml](../.github/workflows/ci.yml)、[deny.toml](../deny.toml) |
 | R | 安全与鲁棒性：容器预算、XML 深度/属性、路径穿越、恶意压缩包、损坏包恢复 | `done` | `cc1df5e`；[R-security.md](workflows/R-security.md) |
 | S | 文档和提交规范（本文档） | `done` | `fb015ea`；[S-docs-conventions.md](workflows/S-docs-conventions.md)、[docs/README.md](README.md)、[compatibility-matrix.md](architecture/compatibility-matrix.md)、[scripts/check-docs.sh](../scripts/check-docs.sh) |
@@ -56,13 +59,14 @@ Office 验收样本登记在 `tests/office-fixtures/manifest.tsv`，覆盖与缺
 | Z | A2 DOCX adapter：段落视图、光标/选区、可保存编辑集、拒绝语义、能力声明 | `done`（无 GUI 绑定；换行与字符格式显式拒绝） | 35 条命令面测试；[Z-docx-adapter.md](workflows/Z-docx-adapter.md) |
 | AA | A5 Office 样本库：登记表、SHA-256 锁定、包结构与往返检查 | `partial`：DOCX 2 份（1 份由 WPS 写出）；XLSX/PPTX 与微软 Office 为 0 | 6 条检查；[phase1-office-acceptance.md](workflows/phase1-office-acceptance.md) |
 | AB | A6 Windows 安装包：GUI Inno Setup 脚本、程序化图标、构建包装 | `partial`：本机编译与静默安装/卸载闭环通过；无 GUI 产物、无干净 VM、未签名 | [phase1-windows-installer.md](workflows/phase1-windows-installer.md) |
+| AC | 窗口层：`tiangong-app` 应用层（58 条测试）+ `apps/tiangong-desktop` GPUI 窗口 + `EditRequest::ExtendTo` | `partial`：窗口可启动、可打开/编辑/保存 DOCX；无截图与人工验收，XLSX/PPTX 仅占位，无换行/滚动，对话框阻塞 | 58 + 3 条测试；`gui (windows)` CI job；[AC-desktop-app.md](workflows/AC-desktop-app.md) |
 
 说明：
 
 - A–F 是 DOCX 核心的连续批次，本基线只留下部分单独的 B/C/D 报告与 E 的架构文档；A 与 F 的原始任务书不在仓库内，故不逐项断言。
 - G 的 11–12 项（修订、字段与目录）是**有意不支持**：接受/拒绝修订需要修订栈与结果重排，更新字段/目录需要重算并替换结果 run，都会改变 run 结构，与“段落身份 + 文本槽保真写回”模型不兼容，理由见 [docx-editable-scope.md §4](architecture/docx-editable-scope.md)。
 - O/P 没有代码或文档，不能由前端规划的存在推断为已完成；其任务定义未记录在仓库内。J/L 的结构编辑边界（XLSX 公式引用不随行列平移、PPTX 图表/动画只读等）见各自报告，不在此重复。
-- 当前集成基线的工作区测试：`cargo test --workspace --locked` 为 **436 passed**（337 为 quick-xml 升级前基线；343 之后 A3 新增 9 条 contract tests 与 2 条缓存回归到 354；A4 新增 16 条坐标映射与命中测试到 370；A1 Shell 新增 25 条命令面测试到 395；A2 DOCX adapter 新增 35 条到 430；A5 样本库新增 6 条到 436），由本轮实际重跑确认，详见各工作流报告与提交 `Validation:` 行。
+- 当前集成基线的工作区测试：`cargo test --workspace --locked` 为 **497 passed**（337 为 quick-xml 升级前基线；343 之后 A3 新增 9 条 contract tests 与 2 条缓存回归到 354；A4 新增 16 条坐标映射与命中测试到 370；A1 Shell 新增 25 条命令面测试到 395；A2 DOCX adapter 新增 35 条到 430；A5 样本库新增 6 条到 436；AC 的应用层新增 58 条、adapter 的 `ExtendTo` 新增 3 条到 497），由本轮实际重跑确认，详见各工作流报告与提交 `Validation:` 行。窗口工作区另有 4 条测试，不计入该数字（它不属于根工作区）。
 
 ### 集成交付证据（第二轮审核后）
 

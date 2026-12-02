@@ -1,0 +1,100 @@
+# Dependency license policy for the desktop application.
+#
+# This is a **separate** policy from the root `deny.toml`, and that separation is
+# the point. The root graph is a small, hand-reviewed set that deliberately omits
+# BSD-2-Clause, BSD-3-Clause, ISC and MPL-2.0 so that adding one is a visible
+# decision. GPUI brings several of those in, so the window lives in its own
+# workspace with its own reviewed allowlist instead of widening the policy the
+# document core is audited under.
+#
+# The list below is not guesswork. It was enumerated with
+#
+#   cargo metadata --format-version 1 --filter-platform x86_64-pc-windows-gnu
+#
+# over this workspace's lockfile (489 packages), then re-checked with
+# `cargo deny check licenses`. What each entry covers:
+#
+#   MIT, Apache-2.0, Apache-2.0 WITH LLVM-exception   the bulk: GPUI, the Rust
+#                                                     ecosystem, `rustix`
+#   Unicode-3.0                                       the `icu_*` and `zerovec`
+#                                                     family; permissive, but not
+#                                                     MIT
+#   Zlib, Unlicense, 0BSD                             `foldhash`, `memchr`,
+#                                                     `adler2`
+#   BSD-3-Clause                                      `tiny-skia`, `ravif`,
+#                                                     `subtle`, `instant`,
+#                                                     `moxcms` (alternative), and
+#                                                     `encoding_rs` (combined
+#                                                     with MIT OR Apache-2.0)
+#   BSD-2-Clause                                      `arrayref`, `zerocopy`,
+#                                                     `rav1e`
+#   ISC                                               `libloading`,
+#                                                     `rustls-webpki`,
+#                                                     `untrusted`
+#   CC0-1.0                                           `hexf-parse`, `tiny-keccak`
+#   MPL-2.0                                           `dwrote` (DirectWrite font
+#                                                     enumeration — the Windows
+#                                                     text stack needs it),
+#                                                     `cbindgen` and `option-ext`
+#   NCSA                                              `libfuzzer-sys`, reachable
+#                                                     only through the fuzzing
+#                                                     feature
+#   AGPL-3.0-only                                     this application and the
+#                                                     workspace crates it links
+#
+# On MPL-2.0, because it is the one entry here that is not permissive: it is a
+# file-level copyleft, and MPL-2.0 §3.3 names the GNU AGPL as an authorised
+# secondary licence. Distributing these packages unmodified next to AGPL-3.0-only
+# code is therefore permitted; this project does not modify them, and their
+# notices stay in the packaged binary's dependency set. Adding a *new* MPL-2.0
+# package that this project does modify would need a different review.
+#
+# MPL-2.0 also appears on macOS and Linux targets (`dwrote` is Windows-only there,
+# but `cbindgen` and `option-ext` are not), so the allowlist does not depend on
+# the platform. A new platform must still re-run this check rather than inherit
+# an allowlist nobody looked at.
+
+[graph]
+all-features = true
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "Unicode-3.0",
+    "Zlib",
+    "Unlicense",
+    "0BSD",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "CC0-1.0",
+    "MPL-2.0",
+    "NCSA",
+    "AGPL-3.0-only",
+]
+# Every crate in this graph declares its licence in its manifest; a crate that
+# only ships a licence file is not expected, and should be reviewed by hand if it
+# ever appears.
+confidence-threshold = 0.93
+# No per-crate exceptions: the global list covers the graph as enumerated. An
+# exception here would be a crate whose licence was accepted despite the policy,
+# which is a decision that belongs in the allowlist with a comment.
+exceptions = []
+# Unused allowlist entries are reported but do not fail: the list is also the
+# record of what the next platform is expected to need.
+unused-allowed-license = "warn"
+
+[licenses.private]
+# The application and the workspace crates it links are checked like any other
+# crate; they are AGPL-3.0-only and listed above.
+ignore = false
+
+[bans]
+# Transitive duplicates are frequent in a GUI stack (three `windows-*` versions,
+# two `image`-adjacent forks, and so on) and are not a licence question.
+multiple-versions = "warn"
+# A `*` requirement makes builds unreproducible; fail on it.
+wildcards = "deny"
+highlight = "all"
