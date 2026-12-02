@@ -23,7 +23,7 @@
 use std::io::Cursor;
 
 use quick_xml::Reader;
-use quick_xml::events::{BytesStart, Event};
+use quick_xml::events::{BytesRef, BytesStart, Event};
 
 use crate::error::PptxError;
 use crate::limits;
@@ -171,6 +171,17 @@ pub(crate) fn parse_tree(part: &str, xml: &[u8]) -> Result<Node, PptxError> {
                     ));
                 }
             }
+            Event::GeneralRef(reference) => {
+                let text = decode_ref(&reference, part)?;
+                if let Some(current) = stack.last_mut() {
+                    current.text.push_str(&text);
+                } else if !text.chars().all(char::is_whitespace) {
+                    return Err(invalid_package(
+                        part,
+                        "text content appears outside the root element",
+                    ));
+                }
+            }
             Event::CData(cdata) => {
                 let text = decode_cdata(&cdata, part)?;
                 if let Some(current) = stack.last_mut() {
@@ -297,7 +308,7 @@ impl Node {
                 .rsplit_once(':')
                 .map_or(("", key), |(prefix, local)| (prefix, local));
             let value = attribute
-                .unescape_value()
+                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                 .map_err(|error| xml_error(part, error))?;
             attributes.push(Attribute {
                 prefix: prefix.to_owned(),
@@ -315,17 +326,45 @@ impl Node {
     }
 }
 
-/// Decodes the text of a `Text` event, resolving character references.
+/// Decodes the text of a `Text` event.
+///
+/// Since quick-xml 0.41 a `Text` event never contains `&`: every reference is
+/// emitted as its own `Event::GeneralRef` and resolved by [`decode_ref`].
 pub(crate) fn decode_text(
     text: &quick_xml::events::BytesText<'_>,
     part: &str,
 ) -> Result<String, PptxError> {
-    text.unescape()
+    text.decode()
         .map(|decoded| decoded.into_owned())
         .map_err(|error| PptxError::InvalidXml {
             part: part.to_owned(),
             reason: error.to_string(),
         })
+}
+
+/// Resolves one general reference event into the text it stands for.
+///
+/// Character references resolve to a single character; named references are
+/// accepted only when predefined by XML. Anything else is an error, never a
+/// silently dropped reference.
+pub(crate) fn decode_ref(reference: &BytesRef<'_>, part: &str) -> Result<String, PptxError> {
+    let invalid = |reason: String| PptxError::InvalidXml {
+        part: part.to_owned(),
+        reason,
+    };
+    if let Some(character) = reference
+        .resolve_char_ref()
+        .map_err(|error| invalid(error.to_string()))?
+    {
+        return Ok(character.to_string());
+    }
+    let name = reference
+        .decode()
+        .map_err(|error| invalid(error.to_string()))?;
+    match quick_xml::escape::resolve_xml_entity(&name) {
+        Some(value) => Ok(value.to_owned()),
+        None => Err(invalid(format!("unrecognized entity `{name}`"))),
+    }
 }
 
 /// Decodes a `CData` event, which never needs entity resolution.

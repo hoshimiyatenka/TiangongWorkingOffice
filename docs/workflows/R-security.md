@@ -43,7 +43,7 @@ central directory, local headers, entry names and sizes.
 Attack surface: the four public entry points (`import_*`, `import_*_file`), the
 two docx write entry points (`write_new_docx_file`,
 `ImportedDocx::write_fidelity_copy_file`) and, through them, `zip` 2.6.1 and
-`quick-xml` 0.37.5.
+`quick-xml` 0.41.0.
 
 Non-goals, stated explicitly:
 
@@ -127,10 +127,10 @@ warning and keep the part read-only or unparsed.
 | element count | not capped (bounded by the 64 MiB part cap and the model grammar) | not capped (bounded by the part caps) | 1 000 000 (`limits::MAX_XML_ELEMENTS`) |
 | attributes per element | 1024 (`docx::MAX_XML_ATTRIBUTES`) | 1024 (`limits::MAX_XML_ATTRIBUTES`) | 1024 (`limits::MAX_XML_ATTRIBUTES`) |
 
-The attribute budget is a mitigation for RUSTSEC-2026-0194 (see below):
-`quick-xml`'s duplicate-attribute check is O(N²) in the attribute count, so the
-iteration is abandoned as soon as 1024 attributes were yielded, which bounds one
-start tag to about half a million byte comparisons instead of hours of CPU.
+The attribute budget remains after the move to `quick-xml` 0.41.0, which fixed
+RUSTSEC-2026-0194: it is now defence in depth rather than the only mitigation.
+It also still bounds a hostile start tag, because the budget stops the iteration
+before a large attribute list is walked at all.
 
 `quick-xml`'s `NsReader` (RUSTSEC-2026-0195) is not used anywhere; all three
 crates use the plain `Reader`, so the unbounded namespace resolver is not

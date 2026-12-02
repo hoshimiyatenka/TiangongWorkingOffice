@@ -6,7 +6,7 @@
 
 //! DOCX package import and new-document export.
 
-use quick_xml::events::{BytesDecl, BytesStart, BytesText, Event};
+use quick_xml::events::{BytesDecl, BytesRef, BytesStart, BytesText, Event};
 use quick_xml::{Reader, Writer};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -2055,6 +2055,12 @@ fn parse_relationships_part(xml: &[u8], part: &str) -> Result<Vec<Relationship>,
             | Event::Comment(_)
             | Event::DocType(_)
             | Event::PI(_) => {}
+            Event::GeneralRef(reference) => {
+                let text = decode_ref(&reference, part)?;
+                if !text.chars().all(char::is_whitespace) {
+                    return Err(invalid_package(part, "unexpected text content"));
+                }
+            }
         }
         buffer.clear();
     }
@@ -2318,6 +2324,15 @@ fn parse_content_types(xml: &[u8]) -> Result<ContentTypes, DocxError> {
                     ));
                 }
             }
+            Event::GeneralRef(reference) => {
+                let text = decode_ref(&reference, CONTENT_TYPES_PART)?;
+                if !text.chars().all(char::is_whitespace) {
+                    return Err(invalid_package(
+                        CONTENT_TYPES_PART,
+                        "unexpected text content",
+                    ));
+                }
+            }
             Event::CData(cdata) => {
                 if !cdata.iter().all(u8::is_ascii_whitespace) {
                     return Err(invalid_package(
@@ -2442,6 +2457,12 @@ fn validate_relationships_xml(xml: &[u8], part: &str) -> Result<(), DocxError> {
         {
             Event::Text(text) => {
                 let text = decode_text(&text, part)?;
+                if !text.chars().all(char::is_whitespace) {
+                    return Err(invalid_package(part, "unexpected text content"));
+                }
+            }
+            Event::GeneralRef(reference) => {
+                let text = decode_ref(&reference, part)?;
                 if !text.chars().all(char::is_whitespace) {
                     return Err(invalid_package(part, "unexpected text content"));
                 }
@@ -2733,7 +2754,7 @@ fn optional_attribute(
         })?;
         if attribute.key.as_ref() == name {
             return attribute
-                .unescape_value()
+                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                 .map(|value| Some(value.into_owned()))
                 .map_err(|error| DocxError::InvalidXml {
                     part: part.to_owned(),
@@ -2761,12 +2782,42 @@ fn local_name(qualified_name: &[u8]) -> Result<&str, DocxError> {
         .map_err(|_| invalid_package(CONTENT_TYPES_PART, "XML name is not UTF-8"))
 }
 
+// A `Text` event never contains `&` since quick-xml 0.41: every reference is
+// emitted as its own [`Event::GeneralRef`] and resolved by [`decode_ref`]. This
+// therefore only decodes the bytes and leaves entity resolution to the caller.
 fn decode_text(text: &BytesText<'_>, part: &str) -> Result<String, DocxError> {
-    let decoded = text.unescape().map_err(|error| DocxError::InvalidXml {
+    let decoded = text.decode().map_err(|error| DocxError::InvalidXml {
         part: part.to_owned(),
         reason: error.to_string(),
     })?;
     Ok(decoded.into_owned())
+}
+
+/// Resolves one general reference event into the text it stands for.
+///
+/// A character reference (`&#...;`, `&#x...;`) resolves to a single character;
+/// a named reference is accepted only when it is one of the five predefined XML
+/// entities. Anything else is an error, never silently dropped, so an undeclared
+/// entity cannot smuggle text into a part.
+fn decode_ref(reference: &BytesRef<'_>, part: &str) -> Result<String, DocxError> {
+    let invalid = |error: &dyn std::fmt::Display| DocxError::InvalidXml {
+        part: part.to_owned(),
+        reason: error.to_string(),
+    };
+    if let Some(character) = reference
+        .resolve_char_ref()
+        .map_err(|error| invalid(&error))?
+    {
+        return Ok(character.to_string());
+    }
+    let name = reference.decode().map_err(|error| invalid(&error))?;
+    match quick_xml::escape::resolve_xml_entity(&name) {
+        Some(value) => Ok(value.to_owned()),
+        None => Err(DocxError::InvalidXml {
+            part: part.to_owned(),
+            reason: format!("unrecognized entity `{name}`"),
+        }),
+    }
 }
 
 fn xml_error(part: &str, error: quick_xml::Error) -> DocxError {

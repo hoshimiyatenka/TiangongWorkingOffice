@@ -40,6 +40,7 @@
 | Q | 持续集成与依赖许可策略 | `done`：Windows/Linux、MSRV 1.85、依赖许可均在 GitHub runner 上通过（运行 46672592017，提交 `7f50027`） | `78abe85`、`af36c34`、`8069b4a`、`7f50027`；[Q-ci.md](workflows/Q-ci.md)、[.github/workflows/ci.yml](../.github/workflows/ci.yml)、[deny.toml](../deny.toml) |
 | R | 安全与鲁棒性：容器预算、XML 深度/属性、路径穿越、恶意压缩包、损坏包恢复 | `done` | `cc1df5e`；[R-security.md](workflows/R-security.md) |
 | S | 文档和提交规范（本文档） | `done` | `fb015ea`；[S-docs-conventions.md](workflows/S-docs-conventions.md)、[docs/README.md](README.md)、[compatibility-matrix.md](architecture/compatibility-matrix.md)、[scripts/check-docs.sh](../scripts/check-docs.sh) |
+| T | quick-xml 0.41.0 升级（不清 `zip`、不抬 MSRV） | `done` | [T-quickxml-041.md](workflows/T-quickxml-041.md) |
 
 说明：
 

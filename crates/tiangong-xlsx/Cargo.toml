@@ -10,7 +10,7 @@ repository.workspace = true
 
 [dependencies]
 # MIT/Apache-2.0; the same version tiangong-docx uses for its XML parts.
-quick-xml = "0.37.2"
+quick-xml = "0.41.0"
 # MIT; deflate support is enough to read ordinary XLSX ZIP entries.
 zip = { version = "2.2.2", default-features = false, features = ["deflate"] }
 

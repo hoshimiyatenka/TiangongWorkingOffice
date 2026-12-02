@@ -313,16 +313,17 @@ observation of `Swatinem/rust-cache@v2` (the green run reused a warm cache).
 - **XML parsing check scope.** It is the well-formedness assertions already in
   the test suite (independent `roxmltree` parse of the produced parts), not a
   schema (ECMA-376 XSD) validation.
-- **Advisories are not gated, and they currently fail.** Running
-  `cargo deny check advisories` against the RustSec database today reports 8
-  vulnerabilities: `RUSTSEC-2026-0194`, `RUSTSEC-2026-0195` in `quick-xml`
-  0.37.5, and `RUSTSEC-2026-0367`, `-0368`, `-0369`, `-0429`, `-0545`, `-0548` in
-  `zip` 2.6.1 (several concern `extract` to the filesystem, which this workspace
-  does not use; the `quick-xml` ones are parser denial-of-service and quadratic
-  behaviour). Gating the check while that is true would make `main` red, and
-  fixing it means bumping `quick-xml`/`zip`, which is a dependency-workflow
-  decision, not a CI change. Turning the check on is the natural follow-up once
-  the dependencies move.
+- **Advisories are not gated, and they still fail.** Running
+  `cargo deny check advisories` against the RustSec database reported 8
+  vulnerabilities at the earlier baseline: `RUSTSEC-2026-0194`, `RUSTSEC-2026-0195`
+  in `quick-xml` 0.37.5, and `RUSTSEC-2026-0367`, `-0368`, `-0369`, `-0429`,
+  `-0545`, `-0548` in `zip` 2.6.1 (several concern `extract` to the filesystem,
+  which this workspace does not use; the `quick-xml` ones are parser
+  denial-of-service and quadratic behaviour). `quick-xml` has since moved to
+  0.41.0, which clears both of its advisories; the six `zip` ones remain until
+  `zip` moves to 9.x, which needs an MSRV change. Gating the check while those
+  remain would make `main` red, so turning it on is still the follow-up once
+  `zip` moves.
 - **MSRV is a compile check, not a test run.** The `msrv` job now proves the
   workspace type-checks against 1.85.0; it does not execute the test suite on
   1.85. The tests run on stable in `check`. A second test job on the minimum

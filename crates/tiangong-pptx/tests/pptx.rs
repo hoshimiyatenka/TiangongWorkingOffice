@@ -141,6 +141,50 @@ fn minimal_presentation_decodes_slide_size_shape_and_text() {
     );
 }
 
+/// Entity references inside a run resolve to their characters.
+///
+/// quick-xml 0.41 emits each reference as a separate `Event::GeneralRef`, so a
+/// run whose text contains `&amp;` arrives split into three events. The
+/// importer must still produce one text run.
+#[test]
+fn entity_references_in_run_text_resolve() {
+    let paragraphs = r#"<a:p><a:r><a:t>a&amp;b&lt;c&gt;</a:t></a:r></a:p><a:p><a:r><a:t>&#65;&#x42;</a:t></a:r></a:p>"#;
+    let deck = single_slide_deck(
+        &slide(
+            None,
+            None,
+            &text_box(2, "Box", (0, 0), (1_000_000, 1_000_000), paragraphs),
+        ),
+        None,
+    );
+    let imported = import(&deck.build());
+    let slide = imported.presentation().slides().first().unwrap();
+    let shape = slide.shapes().first().unwrap();
+    let Shape::AutoShape(auto) = shape else {
+        panic!("a p:sp becomes an AutoShape");
+    };
+    let text = auto.text().expect("the shape has a text body");
+    assert_eq!(text.paragraphs()[0].text(), "a&b<c>");
+    assert_eq!(text.paragraphs()[1].text(), "AB");
+}
+
+/// An undeclared entity stays an error rather than being dropped.
+#[test]
+fn an_unknown_reference_in_a_run_is_rejected() {
+    let paragraphs = r#"<a:p><a:r><a:t>a&unknown;b</a:t></a:r></a:p>"#;
+    let deck = single_slide_deck(
+        &slide(
+            None,
+            None,
+            &text_box(2, "Box", (0, 0), (1_000_000, 1_000_000), paragraphs),
+        ),
+        None,
+    );
+    let error = import_pptx(Cursor::new(deck.build())).unwrap_err();
+    assert!(matches!(error, PptxError::InvalidXml { .. }), "{error:?}");
+    assert!(error.to_string().contains("unrecognized entity"), "{error}");
+}
+
 #[test]
 fn slides_keep_presentation_order_hidden_flag_and_z_order() {
     let presentation_xml = presentation(&[(256, "rId1"), (257, "rId2"), (258, "rId3")], &[], None);

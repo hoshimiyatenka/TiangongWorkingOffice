@@ -45,6 +45,38 @@ fn single_sheet_book(sheet_xml: &str) -> Book {
     )
 }
 
+/// Entity references in cell text resolve to their characters.
+///
+/// quick-xml 0.41 reports each reference as its own `Event::GeneralRef`, so the
+/// importer has to stitch the surrounding text around it. Both the predefined
+/// spelling and a character reference are covered.
+#[test]
+fn entity_references_in_cell_text_resolve() {
+    let rows = r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>a&amp;b&lt;c&gt;</t></is></c><c r="B1" t="inlineStr"><is><t>&#65;&#x42;</t></is></c></row></sheetData>"#;
+    let sheet_xml = worksheet(&format!(r#"<dimension ref="A1:B1"/>{rows}"#));
+    let imported = import(&single_sheet_book(&sheet_xml).build());
+    let worksheet = imported.workbook().sheet(0).unwrap().worksheet().unwrap();
+
+    assert_eq!(
+        worksheet.cell(0, 0).unwrap().value(),
+        &CellValue::InlineString("a&b<c>".to_owned())
+    );
+    assert_eq!(
+        worksheet.cell(0, 1).unwrap().value(),
+        &CellValue::InlineString("AB".to_owned())
+    );
+}
+
+/// An undeclared entity stays an error rather than being dropped.
+#[test]
+fn an_unknown_reference_in_a_cell_is_rejected() {
+    let rows = r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>a&unknown;b</t></is></c></row></sheetData>"#;
+    let sheet_xml = worksheet(&format!(r#"<dimension ref="A1"/>{rows}"#));
+    let error = import_xlsx(Cursor::new(single_sheet_book(&sheet_xml).build())).unwrap_err();
+    assert!(matches!(error, XlsxError::InvalidXml { .. }), "{error:?}");
+    assert!(error.to_string().contains("unrecognized entity"), "{error}");
+}
+
 #[test]
 fn minimal_workbook_decodes_cell_types_gaps_and_out_of_order_rows() {
     let rows = r#"<sheetData>

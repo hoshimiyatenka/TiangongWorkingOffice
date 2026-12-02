@@ -134,7 +134,11 @@ pub(crate) fn parse_styles(
                 ));
             }
             Event::Eof => break,
-            Event::Decl(_) | Event::Comment(_) | Event::Text(_) | Event::CData(_) => {}
+            Event::Decl(_)
+            | Event::Comment(_)
+            | Event::Text(_)
+            | Event::GeneralRef(_)
+            | Event::CData(_) => {}
         }
         buffer.clear();
     }

@@ -11,7 +11,7 @@ repository.workspace = true
 [dependencies]
 # These crates use MIT, Apache-2.0, or MIT/Apache-2.0 licenses compatible with the project license.
 # Deflate support is sufficient because this crate creates ordinary DOCX ZIP entries only.
-quick-xml = "0.37.2"
+quick-xml = "0.41.0"
 # Apache-2.0; computes the text-node ranges that changed inside edited paragraphs.
 similar = "3.2.1"
 zip = { version = "2.2.2", default-features = false, features = ["deflate"] }
