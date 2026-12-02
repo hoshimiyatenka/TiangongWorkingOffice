@@ -3,6 +3,7 @@ members = [
     "crates/tiangong-canvas",
     "crates/tiangong-cli",
     "crates/tiangong-docx",
+    "crates/tiangong-docx-adapter",
     "crates/tiangong-formula",
     "crates/tiangong-pptx",
     "crates/tiangong-session",

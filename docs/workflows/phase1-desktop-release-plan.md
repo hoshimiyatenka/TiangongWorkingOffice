@@ -22,6 +22,8 @@
 
 范围闸门：DOCX 编辑器已有段落拆分/合并等内存结构操作，但保真写回仅支持原段落数量与顺序；结构变化的可写回范围必须按真实样例验证。基础格式写回仍需验证。XLSX 公式计算与缓存策略、PPTX 画布渲染都超出现有核心能力，必须先做技术切片和验收样例；任何一项若无法在第一阶段稳定实现，应缩小发布声明，不能把“保留原样”表述成“支持编辑”。
 
+P0 决策已按此闸门收窄 DOCX：`0.1.0-alpha` 只承诺段落内文本编辑与撤销/重做，段落换行与基础字符格式显式拒绝，理由与测试见 [phase1-p0-decisions.md §2.1](phase1-p0-decisions.md) 与 [Z-docx-adapter.md](Z-docx-adapter.md)。
+
 ## 3. 并行工作流与文件边界
 
 每个工作流使用独立分支/工作树，提交小而可集成的变更。以下目录是建议的新增边界，开始前由集成负责人确认最终 crate/目录结构。格式工作流不得直接改共用窗口、全局路由或其他格式模块。
@@ -70,12 +72,12 @@ P0 可并行，但 P1 依赖 A0/A1 的技术闸门；P2 三格式可并行；P3/
 ## 6. 当前已知风险与前置事项
 
 1. 桌面 UI crate 尚未建立，GPUI 尚无应用原型。crates.io 已恢复（`cargo info gpui` 可下载 `gpui 0.2.2`），A1 探针解析 709 crate 并成功构建，窗口与中文渲染已截图验证。中文 IME 候选窗、焦点往返、剪贴板、DPI 仍待人工验收。
-2. DOCX `Editor` 已有 `split_paragraph`/`merge_paragraph` 等结构编辑；但保真写回要求段落数量与导入时相同、顺序/身份不变，相关变化会返回 `UnsupportedFidelityEdit`。基础格式写回不在现有文本槽 API 范围内，A2 需验证并明确可保存的编辑集。
-3. XLSX 当前无公式重算引擎接入，设置公式时丢弃缓存值，行列结构变动也不翻译公式引用。A3 spike 已验证 IronCalc 0.9.1 可求值四则/引用/范围/错误/跨表（39 个候选函数全部通过），但**许可未决、20–30 函数名单未冻结、三态缓存模型未实现**。许可落定前公式功能只读/未计算。
-4. PPTX 已有形状文本/几何和图片替换 API，但无渲染器；A4 的坐标映射、选择命中、分组/层级交互需要独立验证。
-5. 真实 WPS 证据已覆盖三格式：DOCX 有 WPS Writer 往返样本，XLSX/PPTX 有 WPS 自产样本并完成"本仓库读写 → WPS 重开"闭环。Microsoft Word/Excel/PowerPoint 侧仍无任何样本与证据；样本数量也远低于每格式 10 个的闸门。见 [phase1-p0-decisions.md](phase1-p0-decisions.md)。
+2. DOCX `Editor` 已有 `split_paragraph`/`merge_paragraph` 等结构编辑；但保真写回要求段落数量与导入时相同、顺序/身份不变，相关变化会返回 `UnsupportedFidelityEdit`。A2 已把这条边界做成 `tiangong-docx-adapter` 的显式拒绝（换行、段首退格、段尾删除、跨段替换），并把字符格式统一报为不支持；[phase1-p0-decisions.md §2.1](phase1-p0-decisions.md) 据此把首发承诺收窄为"段落内文本编辑"。要实现段落换行与粗体/斜体，必须先改保真写入与文本模型，不是加界面。
+3. XLSX 公式引擎已接入（`tiangong-formula`），28 个函数冻结、三态缓存写回完成、`#CIRC!` 不落盘。剩余缺口是整本重算（无依赖图增量）、结构编辑后引用不翻译、微软 Excel 未交叉验证。
+4. PPTX 已有形状文本/几何和图片替换 API，但无渲染器；A4 的坐标映射与命中测试已落地，静态渲染、旋转命中、占位符几何仍待做。
+5. 真实样本：登记表中 DOCX 2 份（1 份由 WPS 写出），XLSX/PPTX 为 0；此前的三格式 WPS 证据产生在有 WPS 的机器上，本机已无 WPS、无法重采。Microsoft Word/Excel/PowerPoint 侧仍无任何样本与证据。见 [phase1-office-acceptance.md](phase1-office-acceptance.md)。
 6. zip 9.0.5 已获采用，工作区 MSRV 随之提升至 1.88；A3 接入 IronCalc 后因 `statrs 0.19.1` 再升至 **1.89**，本机已装 1.89 GNU 并实测 `check --workspace --all-targets --locked` 通过。CI 的 advisory/license 已在 `9c1e5fe` 上确认（`advisories ok`、`licenses ok`）。
-7. 本机 GPUI 与公式依赖现已可下载并构建；Inno Setup 6.7.3 已安装，`iscc`/`wix`/`makensis`/`signtool` 仍不在 PATH，签名证书缺失。
+7. Inno Setup 6 安装在用户目录（`%LOCALAPPDATA%\Programs\Inno Setup 6`，不在 PATH）；桌面安装脚本、图标与构建包装已落地，并在本机通过编译与静默安装/卸载。签名证书仍然缺失，`signtool` 不可用。
 8. 项目 README、兼容性矩阵与交接报告有阶段性旧状态；本轮已按 [phase1-p0-decisions.md](phase1-p0-decisions.md) 收敛。
 
 ## 7. 立即启动顺序

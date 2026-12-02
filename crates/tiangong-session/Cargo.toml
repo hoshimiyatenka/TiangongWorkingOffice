@@ -19,8 +19,17 @@ tiangong-pptx = { version = "0.1.0", path = "../tiangong-pptx" }
 # MIT OR Apache-2.0; temporary directories for the file-level session tests.
 tempfile = "3.20.0"
 # MIT; the tests build their own minimal DOCX/XLSX/PPTX packages, because the
-# package builders of the format crates are private to their test binaries.
+# package builders of the format crates are private to their test binaries. It
+# also reads the checked-in Office fixtures for workflow A5.
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+# MIT OR Apache-2.0; pins the checked-in fixture bytes in the A5 registry.
+sha2 = "0.10.9"
+# MIT OR Apache-2.0; independent XML well-formedness validation of every part
+# in a fixture, so the package check does not trust the importer it tests.
+roxmltree = "0.21.2"
+# MIT OR Apache-2.0; counts grapheme clusters when the A5 edit test places a
+# caret, matching the unit the editor uses.
+unicode-segmentation = "1.12.0"
 
 [lints.rust]
 unsafe_code = "forbid"

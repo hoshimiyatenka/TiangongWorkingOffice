@@ -1,0 +1,16 @@
+# Office fixture registry — workflow A5.
+#
+# One row per checked-in package. Columns, tab separated:
+#   path    relative to tests/office-fixtures/
+#   format  word | spreadsheet | presentation, as DocumentFormat names it
+#   origin  how the bytes were produced; "wps:" means a real WPS application
+#           wrote or re-saved the package, "generated-by:" names the builder
+#   sha256  lowercase hex digest of the file
+#   note    free text for humans; the checker ignores it
+#
+# Adding a row without the file, or adding a file without a row, fails
+# crates/tiangong-session/tests/office_fixtures.rs. Do not edit a digest to
+# match a changed file: record what changed and why in
+# tests/office-fixtures/README.md instead.
+docx/tiangong-rich-source.docx	word	generated-by:crates/tiangong-docx/tests/office_samples.rs	12719f85c1297632c37c95dc84f1c1838c239b1b4b092d5997dddb4486e40291	synthetic package with a table, an inline drawing, a page field and a tracked revision
+docx/wps-resaved.docx	word	wps:KWPS.Application	2eb4f1753e9e3f9427671aaeb2a5bc9c9ef2c86377085ccf3404f2794b332101	WPS Writer re-save of the synthetic package; WPS rewrote styles, theme, endnotes, footnotes and people parts

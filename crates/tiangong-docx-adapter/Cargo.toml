@@ -1,0 +1,29 @@
+[package]
+name = "tiangong-docx-adapter"
+description = "UI-independent DOCX view model and edit-command adapter: caret, selection and the persistable edit set"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+# AGPL-3.0-only, this workspace; the editor and document model this adapter
+# drives. The adapter never writes a package itself.
+tiangong-docx = { version = "0.1.0", path = "../tiangong-docx" }
+# MIT OR Apache-2.0; extended grapheme clusters, the unit the editor's offsets
+# count in. Already in the dependency graph through tiangong-docx.
+unicode-segmentation = "1.12.0"
+
+[dev-dependencies]
+# AGPL-3.0-only, this workspace; only the round-trip tests open, save and reopen
+# a package, so the runtime crate keeps a docx-only dependency surface.
+tiangong-session = { version = "0.1.0", path = "../tiangong-session" }
+# MIT OR Apache-2.0; temporary directories for the save round-trip tests.
+tempfile = "3.20.0"
+# MIT; the tests build their own minimal OOXML packages.
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+
+[lints.rust]
+unsafe_code = "forbid"

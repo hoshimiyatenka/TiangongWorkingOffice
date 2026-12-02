@@ -56,7 +56,7 @@ UI 不应只根据扩展名判断格式，也不应自行改变 Session 保存�
 
 拟议职责：
 
-- DOCX：段落/文本槽视图、选区映射、`EditCommand` 映射、撤销/重做；只有 fidelity writer 接受的编辑才显示为可保存能力。
+- DOCX：段落/文本槽视图、选区映射、`EditCommand` 映射、撤销/重做；只有 fidelity writer 接受的编辑才显示为可保存能力。**已落地**：`crates/tiangong-docx-adapter` 实现这一层（`EditRequest`/`Refusal`/`EditCapabilities`，见 [Z](../workflows/Z-docx-adapter.md)），窗口层只需把按键映射成 `EditRequest` 并绘制 `Document` 的段落文本。
 - XLSX：稀疏单元格视图、选择区域、输入/填充命令、公式计算状态与错误/未计算标记。
 - PPTX：画布对象/EMUs 到屏幕坐标的投影、选择和几何命令；核心结构以只读对象呈现。
 
@@ -82,7 +82,7 @@ UI 不应只根据扩展名判断格式，也不应自行改变 Session 保存�
 | --- | --- | --- |
 | UI framework | GPUI 0.2.2 已构建通过（709 crate），IME 契约与中文渲染已验证；继续用 GPUI，不再等待依赖 | Win11 真机 IME、焦点、缩放、剪贴板、渲染测试 |
 | 事件/线程模型 | 用最小同步 adapter 打通；只有窗口卡顿测量证明需要时才异步化 | 输入与滚动响应基准、可取消的文件 I/O 设计 |
-| DOCX 可写范围 | 限于 fidelity writer 经样例验证的编辑集；先证明 split/merge 持久化行为 | 支持/拒绝样例、错误 UI、保存失败时源文件哈希不变 |
+| DOCX 可写范围 | 已定：段落内文本编辑；换行、拆分/合并、字符格式由 adapter 显式拒绝 | 支持/拒绝样例、错误 UI、保存失败时源文件哈希不变；[Z](../workflows/Z-docx-adapter.md) 的 35 条测试 |
 | XLSX 公式名单/缓存 | 按 §5；函数逐项冻结 | 真实 WPS/Excel 公式样例与计算一致性记录 |
 | PPTX 坐标/层级 | 明确 EMU→逻辑像素→屏幕像素映射及旋转/分组策略 | 已知坐标 fixture、命中测试和重开结果 |
 | 依赖/打包 | zip 9.0.5 + IronCalc 公式引擎 **已落地**；MSRV 1.89（`statrs 0.19.1` 下限）本机实测通过；安装器已用 Inno Setup 6.7.3 跑通 CLI 闭环 | 1.89 CI、依赖 license/advisory、Win11 VM 安装验收 |
