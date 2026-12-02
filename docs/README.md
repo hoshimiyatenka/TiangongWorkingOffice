@@ -41,7 +41,7 @@
 | R | 安全与鲁棒性：容器预算、XML 深度/属性、路径穿越、恶意压缩包、损坏包恢复 | `done` | `cc1df5e`；[R-security.md](workflows/R-security.md) |
 | S | 文档和提交规范（本文档） | `done` | `fb015ea`；[S-docs-conventions.md](workflows/S-docs-conventions.md)、[docs/README.md](README.md)、[compatibility-matrix.md](architecture/compatibility-matrix.md)、[scripts/check-docs.sh](../scripts/check-docs.sh) |
 | T | quick-xml 0.41.0 升级（不清 `zip`、不抬 MSRV） | `done` | [T-quickxml-041.md](workflows/T-quickxml-041.md) |
-| U | 第一阶段桌面基础可用版发布计划 | `pending`：计划已写，桌面实现未启动 | [phase1-desktop-release-plan.md](workflows/phase1-desktop-release-plan.md) |
+| U | 第一阶段桌面基础可用版发布计划 | `in progress`：P0 离线范围/接口记录已启动；GUI/公式依赖与安装器 spike 受本机前置条件阻塞，桌面实现未开始 | [phase1-desktop-release-plan.md](workflows/phase1-desktop-release-plan.md)、[phase1-p0-gates.md](workflows/phase1-p0-gates.md)、[phase1-desktop-interface-rfc.md](architecture/phase1-desktop-interface-rfc.md) |
 
 说明：
 
