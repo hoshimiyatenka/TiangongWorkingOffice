@@ -1,8 +1,8 @@
 # Phase 1 P0 技术切片执行记录（A1 / A3 / A5 / A6）
 
-- Status: spike 部分通过；A1/A3/A6 的本机可验证部分已产出证据，A5 样本清单仍缺 10 个来源样本，A2/A4 仅完成 RFC 适配准备
+- Status: spike 部分通过；A1/A3/A6 的本机可验证部分已产出证据，A5 已完成三格式真实 WPS 样本的读写闭环但样本数量仍远低于每种 10 个的闸门，A2/A4 仅完成 RFC 适配准备
 - Branch: `phase1-p0-offline`
-- Baseline: `aee81b9`（远端 CI 全绿）
+- Baseline: `aee81b9`（远端 CI 全绿；本文件后续提交见远端运行记录）
 - Scope: 按 [phase1-p0-gates.md](phase1-p0-gates.md) 的六项闸门执行真实 spike，记录命令、版本、哈希与失败边界
 
 ## 前置条件更新（2026-12-02 晚）
@@ -72,24 +72,86 @@ dep     = 28 -> 44    # A1 由 2 改为 10 后自动重算
 - 循环引用、跨表引用、未支持函数的「保留原文 + 标未计算」写回尚未实现。
 - 与 `tiangong-xlsx` 的集成本身未做（缓存值丢弃与公式文本保留的现有语义需接入引擎结果）。
 
+### 函数集与边界实测（第二轮）
+
+候选 39 个函数全部通过（`cargo run --bin functions`，`supported: 39 / errors: 0`）：
+`SUM`、`AVERAGE`、`MIN`、`MAX`、`COUNT`、`COUNTA`、`IF`、`IFERROR`、`AND`、`OR`、`NOT`、`ROUND`、`ROUNDUP`、`ROUNDDOWN`、`ABS`、`INT`、`MOD`、`POWER`、`SQRT`、`CONCAT`、`CONCATENATE`、`LEFT`、`RIGHT`、`MID`、`LEN`、`TRIM`、`UPPER`、`LOWER`、`SIGN`、`PRODUCT`、`SUMIF`、`COUNTIF`、`VLOOKUP`、`INDEX`、`MATCH`、`TEXT`、`VALUE`、`SUMIFS`、`AVERAGEIF`。
+
+抽查结果（每项一个断言值）：`SUM(A1:A3)=12`、`AVERAGE=4`、`MIN=2`、`MAX=7`、`COUNT=3`、`COUNTA(A1:A4)=4`、`IF(A1>A2,1,0)=0`、`IFERROR(1/0,99)=99`、`AND/OR/NOT` 返回 `TRUE/FALSE`、`ROUND(3.14159,2)=3.14`、`ROUNDUP=3.15`、`ROUNDDOWN=3.14`、`ABS(-5)=5`、`INT(3.9)=3`、`MOD(7,3)=1`、`POWER(2,10)=1024`、`SQRT(16)=4`、`CONCAT("a","b","c")=abc`、`LEFT("Hello World",5)=Hello`、`RIGHT=World`、`MID(...,2,4)=ello`、`LEN=11`、`TRIM("  padded  ")=padded`、`UPPER/LOWER` 正常、`SIGN(-3)=-1`、`PRODUCT(A1:A3)=42`、`SUMIF(...,">2")=10`、`COUNTIF(...,">2")=2`、`VLOOKUP(3,A1:B3,2,FALSE)=5`、`INDEX(A1:B3,2,2)=5`、`MATCH(3,A1:A3,0)=2`、`TEXT(1.5,"0.00")=1.50`、`VALUE("12")=12`、`SUMIFS=12`、`AVERAGEIF=4`。
+
+边界实测（`cargo run --bin cycles`）：
+
+| 场景 | 输出 | 结论 |
+| --- | --- | --- |
+| 自引用 `=A1` | `#CIRC!` | 引擎不挂起，返回专用循环错误 |
+| 双格互引 `A3=A4`、`A4=A3` | `#CIRC! / #CIRC!` | 双方都标错 |
+| 三格成环 `A6→A7→A8→A6` | 全部 `#CIRC!` | 传播正确 |
+| 环旁边的普通格 `=1+1` | `2` | 循环不污染其他单元格 |
+| 跨表 `=SUM(Data!A1)` | `100` | 跨表引用可用 |
+
+`#CIRC!` 不是 Excel 的表示（Excel 显示 0 并弹出循环警告），因此缓存写回规则必须把它映射为「未计算」而不是写入缓存值。
+
 ## A5 Office 样本
 
-结论：**验收模板与哈希记录方式已建立，样本来源仍严重不足**。
+结论：**三格式都已有真实 WPS 自产样本并完成「本仓库读写 → WPS 重开」闭环**；样本**数量**仍远低于每种格式 10 个的闸门，且无 Microsoft Word 样本。
 
-已记录样本（`TIANGONG_OFFICE_SAMPLE_DIR=C:\Users\Administrator\AppData\Local\Temp\p0-a5-samples` 由 `cargo test -p tiangong-docx --test office_samples` 生成，3 passed）：
+### 已记录样本
+
+本仓库合成样本（`TIANGONG_OFFICE_SAMPLE_DIR=C:\Users\Administrator\AppData\Local\Temp\p0-a5-samples` 由 `cargo test -p tiangong-docx --test office_samples` 生成，3 passed）：
 
 | 样本 | 字节 | SHA-256（前 32 位） | 来源 | 覆盖维度 |
 | --- | --- | --- | --- | --- |
 | `tiangong-office-rich-source.docx` | 4,955 | BBF80011BC5CBA352DE733371397F34A | 本仓库合成（`tests/support/office_samples.rs`） | 段落、表格、内嵌图、域、修订 |
 | `tiangong-office-rich-edited.docx` | 4,957 | 161C11969851CA03E7F39026A4600672 | 同上，经 `Editor` + 保真另存 | 文本替换保真 |
 | `tiangong-office-malformed.docx` | 906 | 0753FA2165FE8329ABB63AE1D1B89DA4 | 同上，故意损坏 | 拒绝路径 |
-| `wps-resaved.docx` | 17,680 | （每次重存不同） | **WPS Office 12.1.0.29690 重开并另存** | 真实 WPS 往返 |
-| `word-resaved.docx` | — | — | 无（本机无 Microsoft Word） | 缺口 |
+
+真实 WPS 自产样本（`C:\Users\Administrator\AppData\Local\Temp\p0-a5-wps`，WPS Office 12.1.0.29690，生成脚本 `make_wps_samples_clean.ps1`）：
+
+| 样本 | 字节 | SHA-256 | 生成方式 | 覆盖维度 |
+| --- | --- | --- | --- | --- |
+| `wps-resaved.docx` | 17,680 | 每次重存不同 | WPS Writer 重开合成样本后另存 | 真实 WPS DOCX 往返 |
+| `wps-authored.xlsx` | 10,509 | `c601522aa0d93f33e324cee6e50ea12c0f3f141d967634632553f2efa29a57f1` | WPS 电子表格 `KET.Application` 建表并另存（2 sheet，`=B2*2`、`=SUM(B2:B4)`、`=AVERAGE(B2:B4)`，粗体表头、列宽 18，中文 `一本工作簿`/`指定性内容`） | 共享字符串、公式与缓存值、多工作表、样式与列宽、CJK 文本 |
+| `wps-authored.pptx` | 60,325 | `2f3f289f7aa77fd38273735febd42fbb95379b2a81fcafa8f84d48812f77ca8b` | WPS 演示 `KWPP.Application` 建演示并另存（2 slide，标题/正文占位符 + 自选图形，中文 `一本推荐册`/`正文第一行`） | 占位符、自动图形、CJK 文本、多 slide |
+| `sample.png` | 416 | `00a48d7345c2b530a5a1d1b77244e53ec90222bbf4457d8045f58cb8165361ad` | 本仓库生成 | 图片替图素材 |
+
+### 闭环实测（探针 `.agents/probe-a5-roundtrip`，`cargo run` 输出全 `[ok]`）
+
+输入为上述真实 WPS 样本，经本仓库 crate 打开 → 编辑 → 保真另存 → 用本仓库重新导入校验 → 再用 **WPS COM 重开**校验：
+
+- DOCX：`import_docx_file` → `Editor::insert`（段 2 偏移 0 插入 `替换前缀：`）→ `write_fidelity_copy_file`。输出 17,522 B，仅 `word/document.xml` 变化，源文件字节不变，重开段落数仍 7、警告仍 3 条。
+- XLSX：`EditableWorkbook::open_file` → 写 `Data!D2` 文本、`D3` 数字 `7.5`、`D4` 公式 `=B4+1`、覆盖 `C2` 为 `=B2*3` → `write_fidelity_copy_file`。输出 10,560 B，仅 `xl/worksheets/sheet1.xml` 变化，重开警告 0，`Notes` 表未动。
+- PPTX：`PptxEditor::open_file` → `replace_text_in_shape`（slide 0 shape `3` 的 `正文` → `替换后的正文`）→ `save_to_file`。输出 60,324 B，仅 `ppt/slides/slide1.xml` 变化，重开 slide 数 2、形状 id 稳定。
+
+WPS 重开（`verify_wps_reopen2.ps1`，全部 `ok`）：
+
+| 检查 | 结果 |
+| --- | --- |
+| XLSX 由 WPS 打开 | `sheets=2` |
+| 本仓库写入的 `Data!D2` | `新增列` |
+| `Data!D3` | `7.5` |
+| 本仓库写入的 `Data!D4` | 公式 `=B4+1` |
+| 覆盖后的 `Data!C2` | 公式 `=B2*3` |
+| 未被本仓库触碰的 `Data!B6` | 公式 `=SUM(B2:B4)`，缓存值仍 `420` |
+| 未被触碰的 `Data!A9`/`B9`、`Notes!A1` | `一本工作簿` / `指定性内容` / `指定性内容` |
+| PPTX 由 WPS 打开 | `slides=2`，slide 1 `shapes=2`，slide 2 `shapes=3` |
+| 未触碰的 slide 1 标题 | `一本推荐册` |
+| 被替换的 slide 1 正文 | `替换后的正文第一行` |
+| DOCX 由 WPS 打开 | `paragraphs=12`（WPS 把表格单元格也算段落）、`tables=1`、`inlineShapes=1` |
+
+CLI `tiangong inspect` 对四个 WPS 包全部 `ok`：`wps-authored.xlsx` `dimension=A1:C9 cells=18`、`Notes` `A1:A2`；编辑后 `A1:D9 cells=21`；PPTX 均 `slides=2` 且 `unsupported=0`。
+
+### WPS COM 实测要点（写进脚本前必须知道）
+
+- `KET.Application`（电子表格）可 `Visible=$false`；`Workbook.SaveAs(path, 51)` 的 `51` 是 xlsx；`Cells.Item(r,c).Value2`、`.Formula`、`Range(...).Font.Bold`、`Columns.Item(1).ColumnWidth`、`Sheets.Add(Missing, last)` 均可用。
+- `KWPP.Application`（演示）**设 `Visible=$false` 会抛 `Error HRESULT E_FAIL`**，必须 `Visible=$true`；`Presentations.Add()` 后 `Slides.Count=0`，要 `Slides.Add(1, 2)`（layout 2 = 标题与内容）才有形状；**必须先把所有 slide 建好再写文本**，先写 slide 1 文本再加 slide 2 会把已写文本清掉（加页会重新套用版式）。
+- `KWPS.Application`（文字）可 `Visible=$false`；`Documents.Open(path, $false, $true)` 只读打开。
+- **PowerShell 5.1 会把无 BOM 的 UTF-8 脚本按 ANSI 解码**：中文注释行会被吞掉，紧跟其后的变量赋值可能变成空串，表现为"写入单元格无效/used range 不变"。排查时先确认变量非空。可靠做法是把脚本保持 ASCII-only，中文从 UTF-8 文本文件用 `[System.IO.File]::ReadAllLines(path, [System.Text.Encoding]::UTF8)` 读入；或用带 BOM 的脚本。
+- 本机 WPS 进程会残留（`Get-Process wps` 可能有多个，其中部分 `Stop-Process` 报 `Access is denied`），跑 COM 验收前先清理。
 
 缺口（发布前必须补齐或明确降级声明）：
-- 需要 DOCX/XLSX/PPTX 各至少 10 个来自 WPS/Office 的真实样本，登记取得人、版本、许可与覆盖维度；当前只有 1 个真实 WPS 往返样本与 3 个合成样本。
-- 无 Microsoft Word 样本；Word 侧验收仍为外部事项。
-- XLSX/PPTX 尚无任何真实 WPS/Excel/PowerPoint 往返样本。
+- 需要 DOCX/XLSX/PPTX 各至少 10 个来自 WPS/Office 的真实样本，登记取得人、版本、许可与覆盖维度；当前 DOCX 为 1 个真实 WPS 往返 + 3 个合成，XLSX/PPTX 各 1 个真实 WPS 自产。
+- 无 Microsoft Word / Excel / PowerPoint 样本；微软侧验收仍为外部事项。
+- 真实样本尚未覆盖：图表、SmartArt、表格样式、批注、宏、多级母版/版式、复杂合并单元格、条件格式、数据透视表。
 
 ## A6 Windows 打包
 
@@ -128,6 +190,10 @@ dep     = 28 -> 44    # A1 由 2 改为 10 后自动重算
 | A3 构建 | `cargo build --manifest-path .agents/probe-a3-formula/Cargo.toml` | 成功，90 crates |
 | A3 语义 | `cargo run --manifest-path .agents/probe-a3-formula/Cargo.toml` | 8 项断言输出如上 |
 | A5 样本 | `TIANGONG_OFFICE_SAMPLE_DIR=... cargo test -p tiangong-docx --test office_samples` | 3 passed，3 个样本落盘 |
+| A5 WPS 自产样本 | `make_wps_samples_clean.ps1`（KET + KWPP） | xlsx 10,509 B、pptx 60,325 B，中文读回一致 |
+| A5 仓库读写 | `cargo run --manifest-path .agents/probe-a5-roundtrip/Cargo.toml` | 27 项断言全 `[ok]`，exit 0 |
+| A5 WPS 重开 | `verify_wps_reopen2.ps1` | XLSX/PPTX/DOCX 全部检查 `ok` |
+| A5 CLI 复核 | `tiangong inspect <4 个 WPS 包>` | `4 file(s): 4 ok, 0 failed` |
 | A6 打包 | `ISCC.exe scripts/installer/tiangong-cli.iss` | 成功，3.6 MB |
 | A6 安装 | 静默安装 + 运行 + 卸载 | 全部 exit 0 |
 
@@ -141,7 +207,7 @@ n/a — 本轮是可行性 spike；仅记录编译耗时（A1 首次 3m24s、A3 
 - 本机 Rust 1.88 未安装，MSRV 结论依赖远端 CI。
 - A1 的真实 IME 候选窗与 A6 的干净 VM 均需人工执行，不能由本文件替代。
 - A3 引擎许可需补 `BSL-1.0` 到 `deny.toml`；引入前必须重跑 `cargo deny check licenses bans`。
-- A5 样本数量远低于闸门要求的每种格式 10 个。
+- A5 已完成三格式真实 WPS 样本的「本仓库读写 → WPS 重开」闭环，但样本**数量**仍远低于闸门要求的每种格式 10 个，且无微软 Office 样本。
 
 ## Affected files
 
