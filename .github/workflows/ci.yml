@@ -144,6 +144,8 @@ jobs:
       #
       # `--config` names the GUI policy explicitly rather than relying on the
       # working directory, so the root deny.toml can never be picked up by mistake.
+      # Both paths are absolute because `--manifest-path` and `--config` are
+      # resolved against the working directory, which is already the GUI workspace.
       - name: Install cargo-deny
         uses: taiki-e/install-action@v2
         with:
@@ -152,8 +154,8 @@ jobs:
       - name: cargo deny (licenses, bans)
         run: >-
           cargo deny --all-features
-          --manifest-path apps/tiangong-desktop/Cargo.toml
-          --config apps/tiangong-desktop/deny.toml
+          --manifest-path ${{ github.workspace }}/apps/tiangong-desktop/Cargo.toml
+          --config ${{ github.workspace }}/apps/tiangong-desktop/deny.toml
           check licenses bans
 
   # Verifies the declared minimum supported Rust version
