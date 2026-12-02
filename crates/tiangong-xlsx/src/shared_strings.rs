@@ -13,7 +13,8 @@ use quick_xml::events::Event;
 
 use crate::error::{XlsxError, XlsxWarning};
 use crate::xml::{
-    check_depth, decode_cdata, decode_text, invalid_package, invalid_xml, local_name, xml_error,
+    check_depth, decode_cdata, decode_ref, decode_text, invalid_package, invalid_xml, local_name,
+    xml_error,
 };
 
 /// The resolved plain text of every `<si>` element, in index order.
@@ -100,6 +101,11 @@ pub(crate) fn parse_shared_strings(
             Event::Text(text) => {
                 if capture_text {
                     current.push_str(&decode_text(&text, part)?);
+                }
+            }
+            Event::GeneralRef(reference) => {
+                if capture_text {
+                    current.push_str(&decode_ref(&reference, part)?);
                 }
             }
             Event::CData(cdata) => {

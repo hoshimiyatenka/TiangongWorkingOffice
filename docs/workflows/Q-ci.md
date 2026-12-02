@@ -320,15 +320,16 @@ observation of `Swatinem/rust-cache@v2` (the green run reused a warm cache).
   schema (ECMA-376 XSD) validation.
 - **Advisories run as a non-blocking job.** `advisories` runs
   `cargo deny check advisories` against the RustSec database with
-  `continue-on-error: true`, so every run publishes the current count without
-  making `main` red. Today it reports 8 vulnerabilities:
-  `RUSTSEC-2026-0194`, `RUSTSEC-2026-0195` in `quick-xml` 0.37.5, and
-  `RUSTSEC-2026-0367`, `-0368`, `-0369`, `-0429`, `-0545`, `-0548` in `zip`
-  2.6.1 (several concern `extract` to the filesystem, which this workspace does
-  not use; the `quick-xml` ones are parser denial-of-service and quadratic
-  behaviour). The quick-xml half is already fixed on `wf-dep-quickxml-041`
-  (`12a62ba`, 0.41.0); the zip half needs an MSRV decision first. Flipping
-  `continue-on-error` to `false` is the follow-up once both land.
+  `continue-on-error: true` on the scan step, so every run publishes the current
+  count without making `main` red. The first run on the integration branch
+  reported 8 vulnerabilities: `RUSTSEC-2026-0194`, `RUSTSEC-2026-0195` in
+  `quick-xml` 0.37.5, and `RUSTSEC-2026-0367`, `-0368`, `-0369`, `-0429`,
+  `-0545`, `-0548` in `zip` 2.6.1 (several concern `extract` to the filesystem,
+  which this workspace does not use; the `quick-xml` ones are parser
+  denial-of-service and quadratic behaviour). This branch moves `quick-xml` to
+  0.41.0, which clears both of its advisories; the six `zip` ones remain until
+  `zip` moves to 9.x, which needs an MSRV change. Dropping
+  `continue-on-error` is the follow-up once `zip` moves.
 - **MSRV is a compile check, not a test run.** The `msrv` job now proves the
   workspace type-checks against 1.85.0; it does not execute the test suite on
   1.85. The tests run on stable in `check`. A second test job on the minimum

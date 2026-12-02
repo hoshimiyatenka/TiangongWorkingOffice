@@ -84,7 +84,11 @@ pub(crate) fn parse_workbook(xml: &[u8], part: &str) -> Result<Vec<SheetDeclarat
             }
             Event::Eof => break,
             Event::End(_) => depth = depth.saturating_sub(1),
-            Event::Decl(_) | Event::Comment(_) | Event::Text(_) | Event::CData(_) => {}
+            Event::Decl(_)
+            | Event::Comment(_)
+            | Event::Text(_)
+            | Event::GeneralRef(_)
+            | Event::CData(_) => {}
         }
         buffer.clear();
     }

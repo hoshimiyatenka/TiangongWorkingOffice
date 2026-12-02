@@ -9,7 +9,7 @@
 //! The importer matches local names, so transitional and strict OOXML
 //! namespace prefixes work alike.
 
-use quick_xml::events::{BytesCData, BytesStart, BytesText};
+use quick_xml::events::{BytesCData, BytesRef, BytesStart, BytesText};
 
 use crate::error::XlsxError;
 
@@ -66,7 +66,7 @@ pub(crate) fn optional_attribute(
         })?;
         if attribute.key.as_ref() == name {
             return attribute
-                .unescape_value()
+                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                 .map(|value| Some(value.into_owned()))
                 .map_err(|error| XlsxError::InvalidXml {
                     part: part.to_owned(),
@@ -102,7 +102,7 @@ pub(crate) fn attribute_by_local_name(
             continue;
         }
         return attribute
-            .unescape_value()
+            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
             .map(|value| Some(value.into_owned()))
             .map_err(|error| XlsxError::InvalidXml {
                 part: part.to_owned(),
@@ -112,14 +112,42 @@ pub(crate) fn attribute_by_local_name(
     Ok(None)
 }
 
-/// Decodes the text of a `Text` event, resolving character references.
+/// Decodes the text of a `Text` event.
+///
+/// Since quick-xml 0.41 a `Text` event never contains `&`: every reference is
+/// emitted as its own `Event::GeneralRef` and resolved by [`decode_ref`].
 pub(crate) fn decode_text(text: &BytesText<'_>, part: &str) -> Result<String, XlsxError> {
-    text.unescape()
+    text.decode()
         .map(|decoded| decoded.into_owned())
         .map_err(|error| XlsxError::InvalidXml {
             part: part.to_owned(),
             reason: error.to_string(),
         })
+}
+
+/// Resolves one general reference event into the text it stands for.
+///
+/// Character references resolve to a single character; named references are
+/// accepted only when predefined by XML. Anything else is an error, so an
+/// undeclared entity never smuggles text into a cell.
+pub(crate) fn decode_ref(reference: &BytesRef<'_>, part: &str) -> Result<String, XlsxError> {
+    let invalid = |reason: String| XlsxError::InvalidXml {
+        part: part.to_owned(),
+        reason,
+    };
+    if let Some(character) = reference
+        .resolve_char_ref()
+        .map_err(|error| invalid(error.to_string()))?
+    {
+        return Ok(character.to_string());
+    }
+    let name = reference
+        .decode()
+        .map_err(|error| invalid(error.to_string()))?;
+    match quick_xml::escape::resolve_xml_entity(&name) {
+        Some(value) => Ok(value.to_owned()),
+        None => Err(invalid(format!("unrecognized entity `{name}`"))),
+    }
 }
 
 /// Decodes a `CData` event, which never needs entity resolution.

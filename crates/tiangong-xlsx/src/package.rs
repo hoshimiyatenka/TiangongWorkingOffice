@@ -274,6 +274,15 @@ pub(crate) fn parse_content_types(xml: &[u8]) -> Result<ContentTypes, XlsxError>
                     ));
                 }
             }
+            Event::GeneralRef(reference) => {
+                let text = crate::xml::decode_ref(&reference, CONTENT_TYPES_PART)?;
+                if !text.chars().all(char::is_whitespace) {
+                    return Err(invalid_package(
+                        CONTENT_TYPES_PART,
+                        "unexpected text content",
+                    ));
+                }
+            }
             Event::CData(cdata) => {
                 if !cdata.iter().all(u8::is_ascii_whitespace) {
                     return Err(invalid_package(
@@ -406,6 +415,12 @@ pub(crate) fn parse_relationships(xml: &[u8], part: &str) -> Result<Vec<Relation
             }
             Event::Text(text) => {
                 let text = crate::xml::decode_text(&text, part)?;
+                if !text.chars().all(char::is_whitespace) {
+                    return Err(invalid_package(part, "unexpected text content"));
+                }
+            }
+            Event::GeneralRef(reference) => {
+                let text = crate::xml::decode_ref(&reference, part)?;
                 if !text.chars().all(char::is_whitespace) {
                     return Err(invalid_package(part, "unexpected text content"));
                 }

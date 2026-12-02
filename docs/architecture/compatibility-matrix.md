@@ -100,7 +100,7 @@
 
 | 依赖 | 声明 | 锁定版本 | 用于 |
 | --- | --- | --- | --- |
-| `quick-xml` | `0.37.2` | 0.37.5 | docx/xlsx/pptx 的 XML 解析 |
+| `quick-xml` | `0.41.0` | 0.41.0 | docx/xlsx/pptx 的 XML 解析 |
 | `similar` | `3.2.1` | 3.2.1 | docx 计算变化文本节点 |
 | `zip` | `2.2.2`（仅 `deflate`） | 2.6.1 | 四个 crate 读写 OPC 包（cli 仅读取 `hash --part`） |
 | `unicode-segmentation` | `1.12.0` | 1.13.3 | docx 字素簇坐标 |

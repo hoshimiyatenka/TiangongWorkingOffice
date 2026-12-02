@@ -87,7 +87,7 @@
 //! references so the package layer can resolve them to parts.
 
 use quick_xml::Reader;
-use quick_xml::events::{BytesStart, BytesText, Event};
+use quick_xml::events::{BytesRef, BytesStart, BytesText, Event};
 use similar::{DiffTag, TextDiff};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -615,7 +615,7 @@ fn note_reference_id(element: &BytesStart<'_>) -> i64 {
         if local_name(key) != "id" {
             continue;
         }
-        let Ok(value) = attribute.unescape_value() else {
+        let Ok(value) = attribute.normalized_value(quick_xml::XmlVersion::Implicit1_0) else {
             continue;
         };
         return value.trim().parse::<i64>().unwrap_or(UNREADABLE_NOTE_ID);
@@ -1342,6 +1342,7 @@ impl<'a> Parser<'a> {
                 Event::Empty(element) => self.on_empty(&element, event_start, event_end)?,
                 Event::End(_) => self.on_end(event_start, event_end)?,
                 Event::Text(text) => self.on_text(&text)?,
+                Event::GeneralRef(reference) => self.on_ref(&reference)?,
                 Event::CData(cdata) => self.on_cdata(&cdata)?,
                 Event::Decl(_) | Event::Comment(_) | Event::PI(_) => {}
                 Event::DocType(_) => {
@@ -1687,8 +1688,15 @@ impl<'a> Parser<'a> {
         }
     }
 
+    // A `Text` event never contains `&` since quick-xml 0.41: a reference arrives
+    // as [`Event::GeneralRef`] and is resolved by [`on_ref`].
     fn on_text(&mut self, text: &BytesText<'_>) -> Result<(), DocxError> {
-        let decoded = text.unescape().map_err(xml_error_str)?.into_owned();
+        let decoded = text.decode().map_err(xml_error_str)?.into_owned();
+        self.push_text(&decoded)
+    }
+
+    fn on_ref(&mut self, reference: &BytesRef<'_>) -> Result<(), DocxError> {
+        let decoded = decode_ref(reference).map_err(xml_error_str)?;
         self.push_text(&decoded)
     }
 
@@ -2372,7 +2380,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
             return attribute
-                .unescape_value()
+                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                 .ok()
                 .map(std::borrow::Cow::into_owned);
         }
@@ -2443,7 +2451,7 @@ fn namespace_declarations(element: &BytesStart<'_>) -> Result<Vec<(String, Strin
         };
         if let Some(prefix) = prefix {
             let value = attribute
-                .unescape_value()
+                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                 .map_err(xml_error_str)?
                 .into_owned();
             declarations.push((prefix.to_owned(), value));
@@ -2623,7 +2631,7 @@ fn raw_attribute(element: &BytesStart<'_>, local: &str) -> Option<String> {
             continue;
         }
         return attribute
-            .unescape_value()
+            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
             .ok()
             .map(std::borrow::Cow::into_owned);
     }
@@ -2654,6 +2662,25 @@ fn xml_error(error: quick_xml::Error) -> DocxError {
     DocxError::InvalidXml {
         part: PART.to_owned(),
         reason: error.to_string(),
+    }
+}
+
+/// Resolves one general reference event into the text it stands for.
+///
+/// Character references resolve to a single character; named references are
+/// accepted only when predefined by XML. Anything else is an error, so an
+/// undeclared entity never smuggles text into a paragraph.
+fn decode_ref(reference: &BytesRef<'_>) -> Result<String, DocxError> {
+    if let Some(character) = reference.resolve_char_ref().map_err(xml_error)? {
+        return Ok(character.to_string());
+    }
+    let name = reference.decode().map_err(xml_error_str)?;
+    match quick_xml::escape::resolve_xml_entity(&name) {
+        Some(value) => Ok(value.to_owned()),
+        None => Err(DocxError::InvalidXml {
+            part: PART.to_owned(),
+            reason: format!("unrecognized entity `{name}`"),
+        }),
     }
 }
 

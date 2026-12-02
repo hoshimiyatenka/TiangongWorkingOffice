@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 
 use quick_xml::Reader;
-use quick_xml::events::{BytesCData, BytesStart, BytesText, Event};
+use quick_xml::events::{BytesCData, BytesRef, BytesStart, BytesText, Event};
 
 use crate::address::{CellAddress, CellRange, MAX_COLUMN_INDEX, MAX_ROW_INDEX};
 use crate::error::{XlsxError, XlsxWarning};
@@ -19,7 +19,7 @@ use crate::model::{
 };
 use crate::shared_strings::SharedStringTable;
 use crate::xml::{
-    check_depth, decode_cdata, decode_text, invalid_package, invalid_xml, local_name,
+    check_depth, decode_cdata, decode_ref, decode_text, invalid_package, invalid_xml, local_name,
     optional_attribute, parse_boolean, xml_error,
 };
 
@@ -114,6 +114,7 @@ pub(crate) fn parse_worksheet(
             }
             Event::Empty(element) => parser.empty(&element, part, shared, warnings)?,
             Event::Text(text) => parser.handle_text(&text, part)?,
+            Event::GeneralRef(reference) => parser.handle_ref(&reference, part)?,
             Event::CData(cdata) => parser.handle_cdata(&cdata, part)?,
             Event::End(element) => {
                 depth = depth.saturating_sub(1);
@@ -295,6 +296,24 @@ impl Parser {
             }
             Capture::Inline => {
                 let decoded = decode_text(text, part)?;
+                if let Some(cell) = self.cell.as_mut() {
+                    cell.inline_text.push_str(&decoded);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn handle_ref(&mut self, reference: &BytesRef<'_>, part: &str) -> Result<(), XlsxError> {
+        match self.capture {
+            Capture::None => Ok(()),
+            Capture::Value | Capture::Formula => {
+                let decoded = decode_ref(reference, part)?;
+                self.text.push_str(&decoded);
+                Ok(())
+            }
+            Capture::Inline => {
+                let decoded = decode_ref(reference, part)?;
                 if let Some(cell) = self.cell.as_mut() {
                     cell.inline_text.push_str(&decoded);
                 }

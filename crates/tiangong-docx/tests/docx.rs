@@ -88,6 +88,47 @@ fn directory_entries(directory: &Path) -> Vec<String> {
     names
 }
 
+/// Predefined entities and character references resolve to their characters.
+///
+/// quick-xml 0.41 emits every reference as its own `Event::GeneralRef` instead
+/// of folding it into the surrounding `Text` bytes, so this pins that a split
+/// reference still reassembles into one text slot, for both spellings
+/// (`&amp;` and `&#65;`).
+#[test]
+fn predefined_and_character_references_resolve_to_text() {
+    let body = r#"<w:p><w:r><w:t>a&amp;b&lt;c&gt;d&quot;e&apos;f</w:t></w:r></w:p><w:p/><w:p><w:r><w:t>&#65;&#x42;&#x43;</w:t></w:r></w:p>"#;
+    let package = test_package(
+        "word/document.xml",
+        Some("word/document.xml"),
+        &document_xml(body),
+    );
+
+    let imported = import_docx(Cursor::new(package)).unwrap();
+    assert_eq!(
+        imported.document().paragraphs(),
+        &[
+            paragraph(r#"a&b<c>d"e'f"#),
+            Paragraph::new(),
+            paragraph("ABC"),
+        ]
+    );
+}
+
+/// A reference that is not predefined is still an XML error after the split.
+#[test]
+fn an_unknown_reference_is_still_rejected_after_the_split() {
+    let body = r#"<w:p><w:r><w:t>a&unknown;b</w:t></w:r></w:p>"#;
+    let package = test_package(
+        "word/document.xml",
+        Some("word/document.xml"),
+        &document_xml(body),
+    );
+
+    let error = import_docx(Cursor::new(package)).unwrap_err();
+    assert!(matches!(error, DocxError::InvalidXml { .. }), "{error:?}");
+    assert!(error.to_string().contains("unrecognized entity"), "{error}");
+}
+
 #[test]
 fn round_trips_mixed_text_blank_paragraphs_and_xml_escapes() {
     let mut document = Document::new();

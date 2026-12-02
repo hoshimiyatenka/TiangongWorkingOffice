@@ -349,9 +349,16 @@ pub(crate) fn parse_document(part: &str, xml: &[u8]) -> Result<RawDocument, Pptx
             }
             Event::Text(text) => {
                 let decoded = text
-                    .unescape()
+                    .decode()
                     .map_err(|error| invalid_xml(part, error.to_string()))?
                     .into_owned();
+                push_text(part, &mut stack, &decoded)?;
+            }
+            Event::GeneralRef(reference) => {
+                // Only the resolved character is stored; the original `&...;`
+                // spelling stays untouched in the source bytes, so a fidelity
+                // write can still copy it verbatim.
+                let decoded = super::xml::decode_ref(&reference, part)?;
                 push_text(part, &mut stack, &decoded)?;
             }
             Event::CData(cdata) => {
@@ -479,7 +486,7 @@ fn start_element(
             invalid_package(part, "an attribute could not be located in its start tag")
         })?;
         let value = attribute
-            .unescape_value()
+            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
             .map_err(|error| invalid_xml(part, error.to_string()))?
             .into_owned();
         let (prefix, local) = qualified
