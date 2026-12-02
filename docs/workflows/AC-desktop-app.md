@@ -178,6 +178,8 @@ cargo deny --manifest-path ... --config ... check licenses bans    bans ok, lice
 
 运行时验证：以 `tests/office-fixtures/docx/tiangong-rich-source.docx` 为参数启动 `tiangong-office.exe`，进程存活 4 分钟，标准输出与标准错误均为 0 字节（窗口创建失败会在 `open_window` 的 `expect` 处 panic）。**没有取得截图**：本机的截图手段（`Add-Type` 与 `Reflection.Assembly::LoadWithPartialName`）都被安全策略拒绝，因此"窗口真的画出了文字"这一条仍属人工验收。
 
+远端验证：`44843a8` 的 CI 六个 job 全绿，含首次运行的 `gui (windows)`（MSVC 链接、4 条测试、GUI 许可检查均通过，16 分 09 秒）。这是这个 crate 第一次在 MSVC 上链接成功。
+
 Windows 本地跑根工作区需要 `RUSTFLAGS='-C link-arg=-LD:/001_TiangongWorkingOffice/target/mingw-shim'`。
 
 ## Known limitations
@@ -188,7 +190,7 @@ Windows 本地跑根工作区需要 `RUSTFLAGS='-C link-arg=-LD:/001_TiangongWor
 - **没有撤销合并。** 每个字符一条撤销事务（`WM_CHAR` 一次一条），连续输入后按 `Ctrl+Z` 只能退一个字符。docx `Editor` 没有 typing coalescing。
 - **XLSX/PPTX 只有占位。** 打开、保存、另存为可用，编辑不可用。这是 P1 范围闸门的既定边界。
 - **仅 Windows。** 依赖 Windows 的 `WM_CHAR`/`WM_IME_*` 路径与 DirectWrite 字体；Linux/macOS 需要各自的输入后端与平台库，CI 也没配。
-- **CI 的 `gui` job 只在 runner 上跑过一次。** 本机只有 MinGW GNU 工具链可用（MSVC 的 `link.exe` 在 git-bash 里被 `/usr/bin/link` 遮蔽），所以这个 crate 的 MSVC 链接第一次是在 runner 上完成的：`fmt`、`clippy`、`test`、`cargo build --release`（5 分 07 秒）全部通过，随后许可步骤失败——`EmbarkStudios/cargo-deny-action@v2` 是 Docker action，Windows runner 直接拒绝（`Container action is only supported on Linux`）。该步骤已改为安装 `cargo-deny` 二进制后直接调用，见 [Q](Q-ci.md)。
+- **CI 的 `gui` job 只有一次绿色记录。** 本机只有 MinGW GNU 工具链可用（MSVC 的 `link.exe` 在 git-bash 里被 `/usr/bin/link` 遮蔽），所以这个 crate 的 MSVC 链接第一次是在 runner 上完成的：`44843a8` 的运行 6 个 job 全绿，`gui (windows)` 用时 16 分 09 秒。前两次失败都出在许可步骤的接线而不是代码——`cargo-deny-action` 是 Docker action，Windows runner 拒绝运行；改成本地二进制后，相对 `--manifest-path` 又被工作目录叠成双份。两处修法与日志见 [Q](Q-ci.md)。
 - **组合串内的选区未绘制。** `replace_and_mark_text_in_range` 的 `new_selected_range` 被忽略，组合串画成一整段下划线、光标在其末尾。
 
 ## Affected files

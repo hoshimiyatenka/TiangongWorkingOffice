@@ -124,6 +124,12 @@ Windows only: 0.1.0-alpha targets Windows alone, the input path implemented is
 `WM_CHAR`/`WM_IME_COMPOSITION` plus DirectWrite, and a Linux job would need
 X11/Wayland system libraries the runner does not ship.
 
+First green run: `44843a8`, six jobs, `gui (windows)` 16m09s wall
+(`19:57:53`–`20:14:02` UTC), the other five 20–155 s. Earlier attempts on the
+same job failed twice on the licence step — once because the action is a
+container action, once because the working directory doubled a relative
+`--manifest-path` — and never on the crate.
+
 The GUI `deny.toml` differs from the root one only in its allow list: it adds
 BSD-2-Clause, BSD-3-Clause, ISC, CC0-1.0, MPL-2.0 and NCSA. The MPL-2.0 entry is
 the one worth recording: it arrives through `dwrote` (DirectWrite bindings),
