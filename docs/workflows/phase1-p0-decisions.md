@@ -14,7 +14,7 @@ ZIP/MSRV/CI 已完成；**当前不能宣布完整 P0 通过**。判定为**条�
 | A1 桌面壳技术可行性 | 可行 | 不能承诺真实 IME/DPI 体验，直到人工验收 |
 | A2 DOCX 结构写回范围 | 未定 | 只能承诺"现有段落内文本编辑" |
 | A3 公式引擎 | 语义可行 | 不能承诺公式计算，直到许可与缓存模型落地 |
-| A4 PPTX 画布 | 未开始 | 不能承诺画布编辑 |
+| A4 PPTX 画布 | 坐标映射与命中已落地 | 无渲染，仍不承诺画布编辑 |
 | A5 Office 互通 | 三格式 WPS 闭环通过 | 不能承诺 Microsoft Office 兼容 |
 | A6 Windows 打包 | 仅 CLI 安装包 | 不能承诺桌面安装包 |
 
@@ -68,9 +68,13 @@ ZIP/MSRV/CI 已完成；**当前不能宣布完整 P0 通过**。判定为**条�
 
 **先冻结坐标映射再看其他**：EMU → 逻辑像素 → 屏幕像素的三级映射必须先定义并有固定样例测试，之后才谈选择、命中测试、旋转、分组、层级。
 
-**不承诺**：渲染与命中测试通过前的任何 PPTX 画布编辑能力。
+**已完成**：`crates/tiangong-canvas`（见 [X-canvas-coordinates.md](X-canvas-coordinates.md)）实现前两级——文件空间→幻灯片空间（含组合子空间缩放）、幻灯片空间→逻辑空间（`Viewport` 缩放与逆变换），16 条手算样例覆盖 960 × 540 点定尺、组合 (250,125) → (600,350) 的缩放平移、重叠形状取最上层、共享边界排他、继承几何永不命中。第三级（逻辑→屏幕）明确属于窗口，crate 止于逻辑空间并声明契约。
 
-**已知约束**：占位符没有自己的 `<a:xfrm>`，几何从版式继承——`PptxEditor::set_shape_position/set_size/set_rotation` 对占位符返回 `Unsupported`（实测 `slide 1: shape "2" has no stored transform`）。这条限制必须写进 Alpha 发布说明。
+**仍未做**：静态画布渲染、旋转参与命中、占位符几何从版式解析、多层嵌套组的路径展开。
+
+**不承诺**：渲染与命中测试通过前的任何 PPTX 画布编辑能力。当前命中测试已可用，但**没有渲染**，因此画布编辑仍不承诺。
+
+**已知约束**：占位符没有自己的 `<a:xfrm>`，几何从版式继承——`PptxEditor::set_shape_position/set_size/set_rotation` 对占位符返回 `Unsupported`（实测 `slide 1: shape "2" has no stored transform`）。画布把它报成 `Placement::Inherited`。这条限制必须写进 Alpha 发布说明。
 
 ### 2.5 A5 样本
 
@@ -85,7 +89,7 @@ ZIP/MSRV/CI 已完成；**当前不能宣布完整 P0 通过**。判定为**条�
 | A1 桌面壳 | A1 | 技术可行 | 709 crate 构建成功；8 条 `TextBuffer` 单测通过；窗口 700×420 截图中文正常；gpui `EntityInputHandler` 8 方法契约已核对 | 真实微软拼音/搜狗候选窗、焦点往返、剪贴板、DPI 100/150/200 人工验收；`bounds_for_range` 接 `ShapedLine` |
 | A2 DOCX 写回 | A2 | 范围未定 | RFC 边界复核；`UnsupportedFidelityEdit` 路径已确认 | 写回编辑集冻结；拆分/合并持久化设计与 WPS/Word 往返 |
 | A3 XLSX 公式 | A3 | 已接线并交叉验证 | 39 函数验证；许可审查完成（`deny.toml` 无需改动）；28 函数冻结并由 contract test 锁定；三态缓存写回已实现（`tiangong-formula`，354 测试全绿）；WPS 重开交叉验证通过（6 计算 + 1 未支持，`msrv 1.89` CI 全绿） | 增量重算；结构编辑后的引用翻译；微软 Excel 交叉验证 |
-| A4 PPTX 画布 | A4 | 未开始 | `PptxEditor` 形状 API 已梳理；占位符无几何限制已实测 | EMU→逻辑像素→屏幕像素映射；静态画布；命中测试；只读对象行为 |
+| A4 PPTX 画布 | A4 | 坐标映射与命中测试已落地 | `crates/tiangong-canvas` 16 条手算样例；组合子空间缩放解析；占位符报继承几何 | 静态画布渲染；旋转参与命中；版式占位符几何解析；多层组路径 |
 | A5 Office 样本 | A5 | 三格式 WPS 闭环通过 | WPS 自产 xlsx/pptx + DOCX 往返；三向闭环全 `[ok]`；WPS COM 重开全 `ok` | 每格式 3 个（P1）/10 个（P3）样本；微软 Office 样本；图表/SmartArt/样式/批注覆盖 |
 | A6 打包 | A6 | CLI 闭环 | Inno Setup 6.7.3 编译通过；静默安装/运行/卸载 exit 0 | GUI 产物 Inno Setup 脚本；干净 Win11 VM；签名策略；升级/回滚 |
 
@@ -108,7 +112,7 @@ ZIP/MSRV/CI 已完成；**当前不能宣布完整 P0 通过**。判定为**条�
 ## 5. 下一步执行顺序
 
 1. **文档状态收敛**（本记录 + 修正 `phase1-desktop-release-plan.md:72`、`phase1-desktop-interface-rfc.md:100`、`docs/README.md:58`）。
-2. **范围决策关闭**：DOCX 只承诺现有段落内编辑；XLSX 冻结函数名单与三态缓存；IronCalc 许可审查；PPTX 坐标映射。
+2. **范围决策关闭**：DOCX 只承诺现有段落内编辑（已完成）；XLSX 冻结函数名单与三态缓存（已完成）；IronCalc 许可审查（已完成，`deny.toml` 无需改动）；PPTX 坐标映射（已完成，见 [X](X-canvas-coordinates.md)）。
 3. **P1 骨架并行启动**：A1 Shell（接 `Session::open/save/save_as`、dirty、错误、文件对话框、最近文件）、A2 DOCX adapter 与受限编辑集、A3 公式 adapter 与 contract tests、A4 静态画布与命中测试、A5 样本采集、A6 GUI 安装脚本。
 4. A0 独占根 `Cargo.toml`、`Cargo.lock`、应用入口与跨模块接口；依赖统一由 A0 合并，其他 agent 不改锁文件。
 
@@ -126,10 +130,10 @@ P1 退出条件见 [phase1-desktop-release-plan.md §4](phase1-desktop-release-p
 
 本轮只改文档，无代码与运行时测试。所依据的实测结果：
 
-- `cargo test --workspace --locked` → 343 passed, 0 failed
+- `cargo test --workspace --locked` → 370 passed, 0 failed
 - `cargo clippy --workspace --all-targets --locked -- -D warnings` → exit 0
 - `cargo fmt --all -- --check` → exit 0
-- `sh scripts/check-docs.sh` → 27 files, 129 relative links, 0 broken
+- `sh scripts/check-docs.sh` → 31 files, 157 relative links, 0 broken
 
 ## 7. Benchmarks
 

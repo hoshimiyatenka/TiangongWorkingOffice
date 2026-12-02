@@ -713,24 +713,104 @@ impl Picture {
 /// A group of shapes (`p:grpSp`).
 ///
 /// Children are kept nested rather than flattened: the group transform is a
-/// separate coordinate space (`a:chOff`/`a:chExt`) and flattening would
-/// require converting child coordinates, which this read-only model does not
-/// do. A caller that wants document order can walk [`GroupShape::children`].
+/// separate coordinate space, and flattening would require converting child
+/// coordinates, which the read-only model does not do. A caller that wants
+/// document order can walk [`GroupShape::children`]; a caller that wants slide
+/// coordinates reads [`GroupShape::child_offset`] and
+/// [`GroupShape::child_extent`] and applies the mapping described on those
+/// methods.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GroupShape {
     common: ShapeCommon,
     children: Vec<Shape>,
+    child_offset: Option<Point>,
+    child_extent: Option<Size>,
 }
 
 impl GroupShape {
     pub(crate) fn new(common: ShapeCommon, children: Vec<Shape>) -> Self {
-        Self { common, children }
+        Self {
+            common,
+            children,
+            child_offset: None,
+            child_extent: None,
+        }
+    }
+
+    pub(crate) fn set_child_space(&mut self, offset: Option<Point>, extent: Option<Size>) {
+        self.child_offset = offset;
+        self.child_extent = extent;
     }
 
     /// Returns the properties common to every shape kind.
     #[must_use]
     pub fn common(&self) -> &ShapeCommon {
         &self.common
+    }
+
+    /// Returns the child coordinate space origin (`a:chOff`), when declared.
+    ///
+    /// A child's `a:off` is expressed in this space, not in slide coordinates.
+    #[must_use]
+    pub fn child_offset(&self) -> Option<Point> {
+        self.child_offset
+    }
+
+    /// Returns the child coordinate space size (`a:chExt`), when declared.
+    ///
+    /// Together with the group's own extent it gives the scale a child needs
+    /// to be placed on the slide; see [`GroupShape::child_to_parent`].
+    #[must_use]
+    pub fn child_extent(&self) -> Option<Size> {
+        self.child_extent
+    }
+
+    /// Maps a point in the child space onto the parent coordinate space.
+    ///
+    /// DrawingML maps a group's child space onto the group's own transform by
+    /// scaling, not merely by translating:
+    ///
+    /// ```text
+    /// parent_x = group_x + (child_x - chOff_x) * (group_cx / chExt_cx)
+    /// parent_y = group_y + (child_y - chOff_y) * (group_cy / chExt_cy)
+    /// ```
+    ///
+    /// Returns `None` when either the group's own transform or the child space
+    /// is missing, or when a child extent is zero: those are the cases where
+    /// the mapping is not defined, and guessing one would place a shape
+    /// somewhere the file never asked for.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn child_to_parent(&self, point: Point) -> Option<Point> {
+        let source = self.child_offset?;
+        let (scale_x, scale_y) = self.child_to_parent_scale()?;
+        let parent = self.common.transform().offset()?;
+        let x = point.x().value() - source.x().value();
+        let y = point.y().value() - source.y().value();
+        // The product of two f64 values that are themselves EMU-sized stays
+        // inside i64, and rounding is what DrawingML renderers do here.
+        let mapped_x = parent.x().value() + (x as f64 * scale_x).round() as i64;
+        let mapped_y = parent.y().value() + (y as f64 * scale_y).round() as i64;
+        Some(Point::new(Emu::new(mapped_x), Emu::new(mapped_y)))
+    }
+
+    /// Returns the horizontal and vertical scale factors of the child space.
+    ///
+    /// `None` when the group transform or the child space is incomplete, or a
+    /// child extent is zero.
+    #[must_use]
+    pub fn child_to_parent_scale(&self) -> Option<(f64, f64)> {
+        let extent = self.common.transform().extent()?;
+        let source = self.child_extent?;
+        let width = source.width().value();
+        let height = source.height().value();
+        if width == 0 || height == 0 {
+            return None;
+        }
+        Some((
+            extent.width().value() as f64 / width as f64,
+            extent.height().value() as f64 / height as f64,
+        ))
     }
 
     /// Returns the child shapes in z-order.

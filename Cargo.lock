@@ -785,6 +785,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tiangong-canvas"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "tiangong-pptx",
+ "zip",
+]
+
+[[package]]
 name = "tiangong-cli"
 version = "0.1.0"
 dependencies = [

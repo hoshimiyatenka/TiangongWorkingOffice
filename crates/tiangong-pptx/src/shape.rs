@@ -46,7 +46,17 @@ pub(crate) fn parse_shape_tree(
                 let common = shape_common(child, part)?;
                 let children =
                     parse_shape_tree(child, part, slide_number, relationships, warnings)?;
-                shapes.push(Shape::Group(GroupShape::new(common, children)));
+                let mut group = GroupShape::new(common, children);
+                // `a:chOff`/`a:chExt` live in `p:grpSpPr`, beside the group's
+                // own `a:xfrm`; without them a child's coordinates cannot be
+                // mapped onto the slide.
+                if let Some(properties) = child.child("grpSpPr") {
+                    group.set_child_space(
+                        parse_child_offset(properties, part)?,
+                        parse_child_extent(properties, part)?,
+                    );
+                }
+                shapes.push(Shape::Group(group));
             }
             "graphicFrame" => shapes.push(Shape::GraphicFrame(parse_graphic_frame(
                 child,
@@ -295,6 +305,43 @@ fn parse_transform(xfrm: &Node, part: &str) -> Result<Transform, PptxError> {
         None => None,
     };
     Ok(Transform::new(offset, extent, rotation))
+}
+
+/// Reads `a:chOff`, the origin of a group's child coordinate space.
+///
+/// A malformed `chOff` is rejected like any other geometry: silently dropping
+/// it would place every child of the group at the wrong position.
+fn parse_child_offset(properties: &Node, part: &str) -> Result<Option<Point>, PptxError> {
+    let Some(element) = child_space_element(properties, "chOff") else {
+        return Ok(None);
+    };
+    Ok(Some(Point::new(
+        emu_attribute(element, "x", part)?,
+        emu_attribute(element, "y", part)?,
+    )))
+}
+
+/// Reads `a:chExt`, the size of a group's child coordinate space.
+fn parse_child_extent(properties: &Node, part: &str) -> Result<Option<Size>, PptxError> {
+    let Some(element) = child_space_element(properties, "chExt") else {
+        return Ok(None);
+    };
+    let width = emu_attribute(element, "cx", part)?;
+    let height = emu_attribute(element, "cy", part)?;
+    Ok(Some(Size::new(width, height)))
+}
+
+/// Finds `a:chOff` or `a:chExt` under `p:grpSpPr`.
+///
+/// DrawingML puts both inside the group's `a:xfrm`, beside `a:off` and
+/// `a:ext`, so a direct child lookup misses them. Some producers hoist them
+/// out, hence the fallback.
+fn child_space_element<'node>(properties: &'node Node, name: &str) -> Option<&'node Node> {
+    properties.child(name).or_else(|| {
+        properties
+            .child("xfrm")
+            .and_then(|transform| transform.child(name))
+    })
 }
 
 /// Reads a required EMU attribute of a geometry element.
