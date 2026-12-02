@@ -86,7 +86,7 @@ ZIP/MSRV/CI 已完成；**当前不能宣布完整 P0 通过**。判定为**条�
 
 | 项 | owner | 状态 | 已完成证据 | 剩余证据 |
 | --- | --- | --- | --- | --- |
-| A1 桌面壳 | A1 | 技术可行 | 709 crate 构建成功；8 条 `TextBuffer` 单测通过；窗口 700×420 截图中文正常；gpui `EntityInputHandler` 8 方法契约已核对 | 真实微软拼音/搜狗候选窗、焦点往返、剪贴板、DPI 100/150/200 人工验收；`bounds_for_range` 接 `ShapedLine` |
+| A1 桌面壳 | A1 | 决策层已落地，窗口层待人工验收 | 709 crate 构建成功；8 条 `TextBuffer` 单测通过；窗口 700×420 截图中文正常；gpui `EntityInputHandler` 8 方法契约已核对；`crates/tiangong-shell` 25 条 tab/关闭/保存测试通过（见 [Y](Y-shell-commands.md)） | 真实微软拼音/搜狗候选窗、焦点往返、剪贴板、DPI 100/150/200 人工验收；`bounds_for_range` 接 `ShapedLine`；Shell 与 GPUI 事件的绑定 |
 | A2 DOCX 写回 | A2 | 范围未定 | RFC 边界复核；`UnsupportedFidelityEdit` 路径已确认 | 写回编辑集冻结；拆分/合并持久化设计与 WPS/Word 往返 |
 | A3 XLSX 公式 | A3 | 已接线并交叉验证 | 39 函数验证；许可审查完成（`deny.toml` 无需改动）；28 函数冻结并由 contract test 锁定；三态缓存写回已实现（`tiangong-formula`，354 测试全绿）；WPS 重开交叉验证通过（6 计算 + 1 未支持，`msrv 1.89` CI 全绿） | 增量重算；结构编辑后的引用翻译；微软 Excel 交叉验证 |
 | A4 PPTX 画布 | A4 | 坐标映射与命中测试已落地 | `crates/tiangong-canvas` 16 条手算样例；组合子空间缩放解析；占位符报继承几何 | 静态画布渲染；旋转参与命中；版式占位符几何解析；多层组路径 |
@@ -130,10 +130,10 @@ P1 退出条件见 [phase1-desktop-release-plan.md §4](phase1-desktop-release-p
 
 本轮只改文档，无代码与运行时测试。所依据的实测结果：
 
-- `cargo test --workspace --locked` → 370 passed, 0 failed
+- `cargo test --workspace --locked` → 395 passed, 0 failed
 - `cargo clippy --workspace --all-targets --locked -- -D warnings` → exit 0
 - `cargo fmt --all -- --check` → exit 0
-- `sh scripts/check-docs.sh` → 31 files, 157 relative links, 0 broken
+- `sh scripts/check-docs.sh` → 32 files, 159 relative links, 0 broken
 
 ## 7. Benchmarks
 

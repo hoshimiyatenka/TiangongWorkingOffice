@@ -6,6 +6,7 @@ members = [
     "crates/tiangong-formula",
     "crates/tiangong-pptx",
     "crates/tiangong-session",
+    "crates/tiangong-shell",
     "crates/tiangong-xlsx",
 ]
 resolver = "3"

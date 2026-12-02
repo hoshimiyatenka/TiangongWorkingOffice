@@ -46,13 +46,14 @@
 | V | ZIP 9.0.5 安全修复与 MSRV 1.88 迁移 | `done`：`aee81b9` 上 343 测试、1.88 MSRV、licenses 与 `advisories ok` 全部通过 | [zip-9-migration.md](workflows/zip-9-migration.md)、[dependency-upgrade-assessment.md](workflows/dependency-upgrade-assessment.md) |
 | W | A3 XLSX 公式 adapter：28 个函数冻结、三态缓存写回、`#CIRC!` 不落盘 | `done`：354 测试时为基线、clippy/fmt/deny 全绿 | [W-a3-formula-adapter.md](workflows/W-a3-formula-adapter.md) |
 | X | A4 PPTX 画布：EMU → 逻辑点三级映射、命中测试、组合子空间 | `done`（映射与命中；旋转不参与命中、占位符几何不解析） | 16 条手算样例；[X-canvas-coordinates.md](workflows/X-canvas-coordinates.md) |
+| Y | A1 Shell 决策层：tab 身份、能力、关闭策略、事件 | `done`（无 GUI 绑定；窗口/对话框/IME 人工验收仍未做） | 25 条命令面测试；[Y-shell-commands.md](workflows/Y-shell-commands.md) |
 
 说明：
 
 - A–F 是 DOCX 核心的连续批次，本基线只留下部分单独的 B/C/D 报告与 E 的架构文档；A 与 F 的原始任务书不在仓库内，故不逐项断言。
 - G 的 11–12 项（修订、字段与目录）是**有意不支持**：接受/拒绝修订需要修订栈与结果重排，更新字段/目录需要重算并替换结果 run，都会改变 run 结构，与“段落身份 + 文本槽保真写回”模型不兼容，理由见 [docx-editable-scope.md §4](architecture/docx-editable-scope.md)。
 - O/P 没有代码或文档，不能由前端规划的存在推断为已完成；其任务定义未记录在仓库内。J/L 的结构编辑边界（XLSX 公式引用不随行列平移、PPTX 图表/动画只读等）见各自报告，不在此重复。
-- 当前集成基线的工作区测试：`cargo test --workspace` 为 **370 passed**（337 为 quick-xml 升级前基线；343 之后 A3 新增 9 条 contract tests 与 2 条缓存回归到 354；A4 新增 16 条坐标映射与命中测试到 370），由本轮实际重跑确认，详见各工作流报告与提交 `Validation:` 行。
+- 当前集成基线的工作区测试：`cargo test --workspace` 为 **395 passed**（337 为 quick-xml 升级前基线；343 之后 A3 新增 9 条 contract tests 与 2 条缓存回归到 354；A4 新增 16 条坐标映射与命中测试到 370；A1 Shell 新增 25 条命令面测试到 395），由本轮实际重跑确认，详见各工作流报告与提交 `Validation:` 行。
 
 ### 集成交付证据（第二轮审核后）
 

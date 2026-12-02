@@ -853,6 +853,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tiangong-shell"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "tiangong-session",
+ "zip",
+]
+
+[[package]]
 name = "tiangong-xlsx"
 version = "0.1.0"
 dependencies = [
