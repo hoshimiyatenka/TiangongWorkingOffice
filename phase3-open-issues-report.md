@@ -2,10 +2,12 @@
 
 - 报告日期：2026-12-02（P0-2 完成后的更新）
 - 仓库：`D:\001_TiangongWorkingOffice`
-- 审核基线：`integration/phase3-gh` @ `052c257`；q**uick-xml 升级在独立分支 `wf-dep-quickxml-041` @ `12a62ba`，尚未合入集成分支**
+- 集成分支 `integration/phase3-gh` @ `40f0890`（PR #1 的 head）
+- quick-xml 升级分支 `wf-dep-quickxml-041` @ `04223dc`（PR #2 的 head，base 为 `integration/phase3-gh`）
 - `origin/main` = `6cdd285`；本地 `main` = `a9725fd`（1 个提交领先，且已是集成分支祖先，快进合并安全）
-- PR #1：<https://github.com/hoshimiyatenka/TiangongWorkingOffice/pull/1> `integration/phase3-gh` → `main`，状态 `OPEN` / `MERGEABLE` / `CLEAN`
-- 本报告列**仍未修复**的问题；已修复项（quick-xml 0.41.0、WPS 验收脚本缺陷、文档提交号校正、`check-docs.sh` 的 CRLF）另有说明，见各条内的删除线或状态标记。
+- PR #1：<https://github.com/hoshimiyatenka/TiangongWorkingOffice/pull/1> `integration/phase3-gh` → `main`，`OPEN` / `MERGEABLE` / `CLEAN`
+- PR #2：<https://github.com/hoshimiyatenka/TiangongWorkingOffice/pull/2> `wf-dep-quickxml-041` → `integration/phase3-gh`，`OPEN` / `MERGEABLE` / `CLEAN`
+- 本报告列**仍未修复**的问题；已修复项（quick-xml 0.41.0、WPS 验收脚本缺陷、文档与 CI 运行号校正、`check-docs.sh` 的 CRLF、非阻塞 advisories job）在各条内以删除线或状态标记说明。
 
 
 ---
@@ -16,11 +18,11 @@
 # 1. Windows 构建必须带垫片，否则链接失败（LLVM-MinGW 缺 libgcc/libgcc_eh）
 $env:RUSTFLAGS='-C link-arg=-LD:/001_TiangongWorkingOffice/target/mingw-shim'
 
-# 2. 基线门禁（在 052c257 上实测全绿）
+# 2. 基线门禁（在集成分支 052c257→40f0890 上实测全绿）
 cargo test --workspace --locked        # 337 passed, 0 failed
 cargo clippy --workspace --all-targets --locked -- -D warnings   # exit 0
 cargo fmt --all -- --check             # exit 0
-# quick-xml 升级后的分支 wf-dep-quickxml-041 @ 12a62ba 上是 343 passed
+# quick-xml 升级分支 wf-dep-quickxml-041 上是 343 passed
 ```
 
 - 依赖锁定版本（`Cargo.lock` @ 052c257）：`quick-xml` **0.37.5**、`zip` **2.6.1**、`roxmltree` 0.21.2、`miniz_oxide` 0.9.1；锁内共 53 个 package。`wf-dep-quickxml-041` 上 `quick-xml` 已是 **0.41.0**。
@@ -89,7 +91,7 @@ cargo fmt --all -- --check             # exit 0
 
 注意：`crates/tiangong-docx/src/docx.rs:119` / `fidelity.rs:2432` / `pptx/src/lib.rs:160` / `pptx/src/raw.rs:468` / `pptx/src/xml.rs:280` / `xlsx/src/lib.rs:170` / `xlsx/src/xml.rs:161` 都有 `MAX_XML_ATTRIBUTES = 1024` 的防爆检查；改 `Event` 分支时**不要顺手把这个预算绕过去**，那些检查必须保留。
 
-参考实现：worktree `D:\001_TiangongWorkingOffice\.agents\worktrees\wf-dep-quickxml-041`（分支 `wf-dep-quickxml-041`，基于 052c257）的 `stash@{1} quickxml-0.41-trial`。
+参考实现：`wf-dep-quickxml-041` 分支的 `12a62ba`（已推送，PR #2）。原 `stash@{1} quickxml-0.41-trial` 已被它取代，可忽略。
 
 验收：`cargo test --workspace --locked` 337 全过；`clippy -D warnings` 与 `fmt --check` 通过；`Cargo.lock` 中 `quick-xml` 为 0.41.x；无新增 RUSTSEC。
 
@@ -198,9 +200,14 @@ exit 0。`.ps1` 的 CRLF 是刻意保留的，PowerShell 对 LF 也能读，但�
 
 原临时方案：`C:\Users\Administrator\AppData\Local\Temp\check_docs.py`（临时文件，**不要**当正式工具依赖）。
 
-### P2-2 advisories 无法本地验证
+### P2-2 ~~advisories 无法本地验证~~（**已绕过**）
 
-本机无 `cargo-deny`（`cargo install cargo-deny` 未做）。CI 只跑 `licenses` + `bans`（`.github/workflows/ci.yml:138-139`）。P0-1 修完后需要本地跑一次确认降到 0，再开门禁。
+本机无 `cargo-deny`（`cargo install cargo-deny` 未做）。已加非阻塞 `advisories` CI job 替代本地验证：
+
+- PR #1 运行 `46836686148`：8 条（quick-xml 2 + zip 6）。
+- PR #2 运行 `46838132028`：6 条，全部 zip。
+
+仍缺：一个**必过**的本地或 CI 门禁。`cargo install cargo-deny` 之后可本地复现。
 
 ### P2-3 MSRV job 只编译不测试，且两个 Windows-only 项未覆盖
 
@@ -222,18 +229,17 @@ exit 0。`.ps1` 的 CRLF 是刻意保留的，PowerShell 对 LF 也能读，但�
 
 ## 建议执行顺序（2026-12-02 更新）
 
-已完成：~~P0-2~~ quick-xml 0.41.0（`12a62ba`）、~~P2-1~~ `.gitattributes` + check-docs 可跑。
+已完成：~~P0-2~~ quick-xml 0.41.0（`12a62ba`，PR #2）、~~P2-1~~ `.gitattributes` + check-docs 可跑、~~P1-2/P1-3/P1-4/P1-5~~ 文档与 PR 正文校正（`be1990c`、`3dbf310`）、~~P0-1 的监测部分~~ 非阻塞 advisories job（`2c4338d`、`99cf33c`）。
 
 剩余：
 
-1. **P1-2 ~ P1-5** 文档与 PR 正文校正（合并为一次提交，正在做）
-2. **P0-1** 先接入非阻塞 advisories 扫描（`cargo audit` 或 `cargo deny check advisories` 的 `continue-on-error` 版本），出结果后再设必过
-3. **P0-3** zip 9.x + MSRV 抬升（需负责人先批准 `1.85 → 1.88`；38 处源码适配 + 5 个声明点 + CI/文档/deny.toml 连带改动）
-4. **P1-1** 外部机器上的真 Word 验收（并行，不阻塞代码）
-5. **P1-6** 提交规范策略由负责人决定（已推送提交不改写，后续提交落实 `Validation:`）
+1. **P0-3（唯一 P0）** zip 9.x + MSRV 抬升（需负责人先批准 `1.85 → 1.88`；38 处源码适配 + 5 个声明点 + CI/文档/deny.toml 连带改动）
+2. **P1-1** 外部机器上的真 Word 验收（并行，不阻塞代码）
+3. **P0-1 收口** zip 升完后把 `continue-on-error` 去掉，让 advisories 变必过
+4. **P1-6** 提交规范策略由负责人决定（已推送提交不改写，后续提交落实 `Validation:`）
 
 ## 明确不需要改的
 
-- 337 个测试（quick-xml 分支上 343）、clippy、fmt 在 `052c257` / `12a62ba` 上全绿，基线健康。
+- 337 个测试（quick-xml 分支上 343）、clippy、fmt 在集成分支与 `wf-dep-quickxml-041` 上全绿，基线健康。
 - WPS 侧验收脚本已修好并实测通过（`052c257`），不必再动。
 - `pwsh` 侧 `RUSTFLAGS` 垫片是本机 LLVM-MinGW 缺 libgcc 的既知问题，CI 不用垫片且绿，无需修。
