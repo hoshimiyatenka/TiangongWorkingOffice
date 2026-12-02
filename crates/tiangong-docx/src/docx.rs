@@ -935,12 +935,16 @@ fn write_faithful_package<W: Write + Seek>(
     // byte-identical at the container level.
     let archive_comment = archive.comment().to_vec();
     let mut zip = ZipWriter::new(writer);
-    zip.set_raw_comment(archive_comment.into_boxed_slice());
+    zip.set_raw_comment(archive_comment.into_boxed_slice())
+        .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
     for index in 0..archive.len() {
         let file = archive
             .by_index_raw(index)
             .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
-        let name = file.name().to_owned();
+        let name = file
+            .name()
+            .map_err(|error| DocxError::InvalidZip(error.to_string()))?
+            .into_owned();
         let Some(payload) = rewrites.get(name.as_str()) else {
             zip.raw_copy_file(file)
                 .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
@@ -1001,7 +1005,10 @@ fn validate_archive_budget<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Resul
         let file = archive
             .by_index_raw(index)
             .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
-        let name = file.name().to_owned();
+        let name = file
+            .name()
+            .map_err(|error| DocxError::InvalidZip(error.to_string()))?
+            .into_owned();
         if name.is_empty() {
             return Err(DocxError::InvalidZip(
                 "the package has an entry with an empty name".to_owned(),
@@ -1098,7 +1105,7 @@ fn read_package(package: Vec<u8>) -> Result<(Document, FaithfulSource), DocxErro
         let coexistence = InlineCoexistence::new(note_coexistence, comment_plan.is_some());
 
         let parse = parse_faithful_document(&main_document_xml, import, coexistence)?;
-        let signature_parts = package_signature_parts(&archive);
+        let signature_parts = package_signature_parts(&archive)?;
         let package_capabilities = detect_package_capabilities(&content_types, &mut archive)?;
 
         let mut document = parse.document;
@@ -2103,15 +2110,18 @@ fn parse_relationship(element: &BytesStart<'_>, part: &str) -> Result<Relationsh
 /// Digital signatures cover the package bytes: they are copied verbatim by a
 /// fidelity save, but any rewrite invalidates them. Repairing or re-signing is
 /// out of scope, which is why this is reported as a [`FidelityWarning`].
-fn package_signature_parts<R: Read + Seek>(archive: &ZipArchive<R>) -> Vec<String> {
-    archive
-        .file_names()
-        .filter(|name| {
-            let name = name.to_ascii_lowercase();
-            name.starts_with("_xmlsignatures/") || name.ends_with(".sigs")
-        })
-        .map(str::to_owned)
-        .collect()
+fn package_signature_parts<R: Read + Seek>(
+    archive: &ZipArchive<R>,
+) -> Result<Vec<String>, DocxError> {
+    let mut parts = Vec::new();
+    for name in archive.file_names() {
+        let name = name.map_err(|error| DocxError::InvalidZip(error.to_string()))?;
+        let lower = name.to_ascii_lowercase();
+        if lower.starts_with("_xmlsignatures/") || lower.ends_with(".sigs") {
+            parts.push(name.into_owned());
+        }
+    }
+    Ok(parts)
 }
 
 /// Detects header, footer, footnote, endnote and comment parts.
@@ -2128,7 +2138,11 @@ fn detect_package_capabilities<R: Read + Seek>(
         let file = archive
             .by_index_raw(index)
             .map_err(|error| DocxError::InvalidZip(error.to_string()))?;
-        names.push(file.name().to_owned());
+        names.push(
+            file.name()
+                .map_err(|error| DocxError::InvalidZip(error.to_string()))?
+                .into_owned(),
+        );
     }
     let mut ids = std::collections::BTreeSet::new();
     for (part_name, content_type) in &content_types.overrides {

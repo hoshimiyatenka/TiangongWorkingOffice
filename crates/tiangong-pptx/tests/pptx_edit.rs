@@ -179,7 +179,7 @@ fn parts(package: &[u8]) -> BTreeMap<String, Vec<u8>> {
     let mut map = BTreeMap::new();
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).expect("the entry is readable");
-        let name = entry.name().to_owned();
+        let name = entry.name().unwrap().into_owned();
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut entry, &mut bytes).expect("the entry decompresses");
         map.insert(name, bytes);

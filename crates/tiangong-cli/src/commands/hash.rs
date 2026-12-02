@@ -101,11 +101,15 @@ fn available_parts(bytes: &[u8]) -> String {
     let Ok(archive) = ZipArchive::new(Cursor::new(bytes)) else {
         return "the file is not a readable ZIP package".to_owned();
     };
-    let mut names = archive
+    let mut names = match archive
         .file_names()
         .take(AVAILABLE_PARTS_LIMIT)
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
+        .map(|name| name.map(|name| name.into_owned()))
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(names) => names,
+        Err(error) => return format!("the ZIP entry names are invalid: {error}"),
+    };
     if archive.len() > AVAILABLE_PARTS_LIMIT {
         names.push(format!(
             "... and {} more",

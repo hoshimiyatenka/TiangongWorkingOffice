@@ -79,10 +79,10 @@ pub(crate) fn collect_picture_media(shapes: &[Shape], parts: &mut Vec<String>) {
     for shape in shapes {
         match shape {
             Shape::Picture(picture) => {
-                if let Some(part) = picture.media_part() {
-                    if !parts.iter().any(|existing| existing == part) {
-                        parts.push(part.to_owned());
-                    }
+                if let Some(part) = picture.media_part()
+                    && !parts.iter().any(|existing| existing == part)
+                {
+                    parts.push(part.to_owned());
                 }
             }
             Shape::Group(group) => collect_picture_media(group.children(), parts),
@@ -120,13 +120,13 @@ fn parse_picture(
         .as_deref()
         .and_then(|id| relationship_target(relationships, id))
         .map(str::to_owned);
-    if let Some(id) = &blip_relationship_id {
-        if media_part.is_none() {
-            warnings.push(PptxWarning::new(format!(
+    if let Some(id) = &blip_relationship_id
+        && media_part.is_none()
+    {
+        warnings.push(PptxWarning::new(format!(
                 "slide {slide_number}: picture id {} references relationship {id} which is not declared in the slide relationships; its image part is unknown",
                 common.id().unwrap_or("?"),
             )));
-        }
     }
     Ok(Picture::new(common, blip_relationship_id, media_part))
 }
@@ -246,10 +246,10 @@ fn shape_common(node: &Node, part: &str) -> Result<ShapeCommon, PptxError> {
 
 /// Returns the transform element of a shape, whichever container holds it.
 fn transform_element(node: &Node) -> Option<&Node> {
-    if let Some(properties) = node.child("spPr").or_else(|| node.child("grpSpPr")) {
-        if let Some(transform) = properties.child("xfrm") {
-            return Some(transform);
-        }
+    if let Some(properties) = node.child("spPr").or_else(|| node.child("grpSpPr"))
+        && let Some(transform) = properties.child("xfrm")
+    {
+        return Some(transform);
     }
     node.child("xfrm")
 }

@@ -194,7 +194,7 @@ fn read_workbook<R: Read + Seek>(
     warnings: &mut Vec<XlsxWarning>,
     preserved_parts: &mut Vec<PreservedPart>,
 ) -> Result<Workbook, XlsxError> {
-    scan_unsupported_parts(archive, warnings);
+    scan_unsupported_parts(archive, warnings)?;
 
     let content_types_xml =
         read_part_required(archive, CONTENT_TYPES_PART, limits::CONTENT_TYPES_BYTES)?;
@@ -593,18 +593,19 @@ fn sheet_relationship_kind(relationship_type: &str) -> SheetRelationshipKind {
 fn scan_unsupported_parts<R: Read + Seek>(
     archive: &zip::ZipArchive<R>,
     warnings: &mut Vec<XlsxWarning>,
-) {
+) -> Result<(), XlsxError> {
     let mut vba_parts = Vec::new();
     let mut external_link_parts = Vec::new();
     let mut pivot_parts = Vec::new();
     for name in archive.file_names() {
+        let name = name.map_err(|error| XlsxError::InvalidZip(error.to_string()))?;
         let lower = name.to_ascii_lowercase();
         if lower.contains("vbaproject") {
-            vba_parts.push(name.to_owned());
+            vba_parts.push(name.to_string());
         } else if lower.starts_with("xl/externallinks/") {
-            external_link_parts.push(name.to_owned());
+            external_link_parts.push(name.to_string());
         } else if lower.starts_with("xl/pivottables/") || lower.starts_with("xl/pivotcache/") {
-            pivot_parts.push(name.to_owned());
+            pivot_parts.push(name.to_string());
         }
     }
     if let Some(first) = vba_parts.first() {
@@ -625,6 +626,7 @@ fn scan_unsupported_parts<R: Read + Seek>(
             pivot_parts.len()
         )));
     }
+    Ok(())
 }
 
 /// Reports style indices that do not exist in the styles part.

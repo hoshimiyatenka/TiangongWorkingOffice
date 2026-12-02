@@ -24,7 +24,7 @@ tiangong-docx = { version = "0.1.0", path = "../tiangong-docx" }
 tiangong-pptx = { version = "0.1.0", path = "../tiangong-pptx" }
 tiangong-session = { version = "0.1.0", path = "../tiangong-session" }
 tiangong-xlsx = { version = "0.1.0", path = "../tiangong-xlsx" }
-zip = { version = "2.2.2", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 # MIT OR Apache-2.0; temporary directories for the file-level command tests.

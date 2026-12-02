@@ -249,7 +249,14 @@ fn new_docx_file_output_is_reimportable_and_contains_the_model_text() {
     let package = fs::read(&destination).unwrap();
     let mut archive = ZipArchive::new(Cursor::new(package.clone())).unwrap();
     let names = (0..archive.len())
-        .map(|index| archive.by_index_raw(index).unwrap().name().to_owned())
+        .map(|index| {
+            archive
+                .by_index_raw(index)
+                .unwrap()
+                .name()
+                .unwrap()
+                .into_owned()
+        })
         .collect::<Vec<_>>();
     assert_eq!(
         names,

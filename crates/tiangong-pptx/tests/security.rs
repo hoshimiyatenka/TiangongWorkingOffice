@@ -320,7 +320,14 @@ fn duplicate_entry_names_collapse_to_one_entry() {
 
     let mut archive = ZipArchive::new(Cursor::new(imported.package().to_vec())).unwrap();
     let mut names = (0..archive.len())
-        .map(|index| archive.by_index_raw(index).unwrap().name().to_owned())
+        .map(|index| {
+            archive
+                .by_index_raw(index)
+                .unwrap()
+                .name()
+                .unwrap()
+                .into_owned()
+        })
         .collect::<Vec<_>>();
     let count = names.len();
     names.sort();
@@ -596,12 +603,12 @@ fn corrupt_containers_are_rejected_without_panicking() {
     archive.write_all(presentation_xml().as_bytes()).unwrap();
     let mut lying = archive.finish().unwrap().into_inner();
     patch_declared_uncompressed_size(&mut lying, "[Content_Types].xml", 8);
-    match import(&lying).unwrap_err() {
-        PptxError::InvalidPackage { reason, .. } => {
-            assert!(reason.contains("decompressed data exceeds"), "{reason}");
-        }
-        other => panic!("expected a decompressed-size rejection, got {other:?}"),
-    }
+    let error = import(&lying).unwrap_err().to_string();
+    assert!(
+        error.contains("decompressed data exceeds")
+            || error.contains("larger than its declared uncompressed size"),
+        "{error}"
+    );
 
     // Fewer compressed bytes than the entry holds.
     let mut lying = valid.clone();

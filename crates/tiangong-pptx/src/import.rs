@@ -207,7 +207,7 @@ fn read_presentation<R: Read + Seek>(
     warnings: &mut Vec<PptxWarning>,
     preserved_parts: &mut Vec<PreservedPart>,
 ) -> Result<Presentation, PptxError> {
-    scan_unsupported_parts(archive, warnings, preserved_parts);
+    scan_unsupported_parts(archive, warnings, preserved_parts)?;
 
     let content_types_xml =
         read_part_required(archive, CONTENT_TYPES_PART, limits::CONTENT_TYPES_BYTES)?;
@@ -508,12 +508,11 @@ fn read_slide_relationships<R: Read + Seek>(
             TargetMode::External => relationship.target.clone(),
         };
         let kind = relationship_kind(&relationship.relationship_type);
-        if target_mode == TargetMode::Internal {
-            if let Some(preserved_kind) = preserved_kind(&kind) {
-                if !preserved.iter().any(|entry| entry.0 == target) {
-                    preserved.push((target.clone(), preserved_kind));
-                }
-            }
+        if target_mode == TargetMode::Internal
+            && let Some(preserved_kind) = preserved_kind(&kind)
+            && !preserved.iter().any(|entry| entry.0 == target)
+        {
+            preserved.push((target.clone(), preserved_kind));
         }
         relationships.push(PptxRelationship::new(
             relationship.id,
@@ -536,15 +535,13 @@ fn read_slide_relationships<R: Read + Seek>(
         if matches!(
             kind,
             PreservedPartKind::Image | PreservedPartKind::Media | PreservedPartKind::OleObject
-        ) {
-            if let Some(size) = declared_part_size(archive, part) {
-                if size > limits::MEDIA_BYTES {
-                    warnings.push(PptxWarning::new(format!(
+        ) && let Some(size) = declared_part_size(archive, part)
+            && size > limits::MEDIA_BYTES
+        {
+            warnings.push(PptxWarning::new(format!(
                         "slide {slide_number}: the preserved part {part} declares {size} uncompressed bytes, above the {}-byte media guidance; it is not decompressed",
                         limits::MEDIA_BYTES
                     )));
-                }
-            }
         }
     }
     Ok(relationships)
@@ -945,24 +942,25 @@ fn scan_unsupported_parts<R: Read + Seek>(
     archive: &ZipArchive<R>,
     warnings: &mut Vec<PptxWarning>,
     preserved_parts: &mut Vec<PreservedPart>,
-) {
+) -> Result<(), PptxError> {
     let mut macros = Vec::new();
     let mut ole_objects = Vec::new();
     let mut ink_parts = Vec::new();
     let mut comment_parts = Vec::new();
     let mut external_links = Vec::new();
     for name in archive.file_names() {
+        let name = name.map_err(|error| PptxError::InvalidZip(error.to_string()))?;
         let lower = name.to_ascii_lowercase();
         if lower.contains("vbaproject") {
-            macros.push(name.to_owned());
+            macros.push(name.to_string());
         } else if lower.starts_with("ppt/embeddings/") {
-            ole_objects.push(name.to_owned());
+            ole_objects.push(name.to_string());
         } else if lower.starts_with("ppt/ink/") || lower.ends_with(".ink") {
-            ink_parts.push(name.to_owned());
+            ink_parts.push(name.to_string());
         } else if lower.starts_with("ppt/comments/") || lower.ends_with("commentauthors.xml") {
-            comment_parts.push(name.to_owned());
+            comment_parts.push(name.to_string());
         } else if lower.starts_with("ppt/externallinks/") {
-            external_links.push(name.to_owned());
+            external_links.push(name.to_string());
         }
     }
     let groups = [
@@ -1009,4 +1007,5 @@ fn scan_unsupported_parts<R: Read + Seek>(
             )));
         }
     }
+    Ok(())
 }

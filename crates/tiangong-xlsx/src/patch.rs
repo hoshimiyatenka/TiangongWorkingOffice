@@ -196,49 +196,49 @@ pub(crate) fn render_worksheet_part(
     // `<cols>`: column metadata follows the columns it describes. An entry that
     // spans an inserted column grows; an entry that loses all of its columns is
     // dropped, and an empty container is removed.
-    if !edit.columns.is_empty() {
-        if let Some(columns) = render_columns(&index, xml, part, edit)? {
-            match columns {
-                ColumnPatch::Elements(from_columns) => {
-                    patches.extend(from_columns);
-                }
-                ColumnPatch::RemoveContainer(span) => patches.push(Patch::remove(span)),
+    if !edit.columns.is_empty()
+        && let Some(columns) = render_columns(&index, xml, part, edit)?
+    {
+        match columns {
+            ColumnPatch::Elements(from_columns) => {
+                patches.extend(from_columns);
             }
+            ColumnPatch::RemoveContainer(span) => patches.push(Patch::remove(span)),
         }
     }
 
     // `<mergeCells>`: rewritten only when a structural operation changed it.
-    if edit.has_structural_ops() {
-        if let Some(block) = &index.merge_block {
-            let unchanged = block.entries.len() == worksheet.merged_regions().len()
-                && block
-                    .entries
-                    .iter()
-                    .zip(worksheet.merged_regions())
-                    .all(|(entry, region)| entry.range == Some(*region));
-            if !unchanged {
-                if worksheet.merged_regions().is_empty() {
-                    patches.push(Patch::remove(block.span));
-                } else {
-                    let mut element = Vec::new();
+    if edit.has_structural_ops()
+        && let Some(block) = &index.merge_block
+    {
+        let unchanged = block.entries.len() == worksheet.merged_regions().len()
+            && block
+                .entries
+                .iter()
+                .zip(worksheet.merged_regions())
+                .all(|(entry, region)| entry.range == Some(*region));
+        if !unchanged {
+            if worksheet.merged_regions().is_empty() {
+                patches.push(Patch::remove(block.span));
+            } else {
+                let mut element = Vec::new();
+                element.extend_from_slice(b"<");
+                element.extend_from_slice(block.prefix.as_bytes());
+                element.extend_from_slice(
+                    format!("mergeCells count=\"{}\">", worksheet.merged_regions().len())
+                        .as_bytes(),
+                );
+                for region in worksheet.merged_regions() {
                     element.extend_from_slice(b"<");
                     element.extend_from_slice(block.prefix.as_bytes());
                     element.extend_from_slice(
-                        format!("mergeCells count=\"{}\">", worksheet.merged_regions().len())
-                            .as_bytes(),
+                        format!("mergeCell ref=\"{}\"/>", region.to_a1()).as_bytes(),
                     );
-                    for region in worksheet.merged_regions() {
-                        element.extend_from_slice(b"<");
-                        element.extend_from_slice(block.prefix.as_bytes());
-                        element.extend_from_slice(
-                            format!("mergeCell ref=\"{}\"/>", region.to_a1()).as_bytes(),
-                        );
-                    }
-                    element.extend_from_slice(b"</");
-                    element.extend_from_slice(block.prefix.as_bytes());
-                    element.extend_from_slice(b"mergeCells>");
-                    patches.push(Patch::replace(block.span, element));
                 }
+                element.extend_from_slice(b"</");
+                element.extend_from_slice(block.prefix.as_bytes());
+                element.extend_from_slice(b"mergeCells>");
+                patches.push(Patch::replace(block.span, element));
             }
         }
     }
@@ -310,10 +310,10 @@ fn render_columns(
     if patches.is_empty() {
         return Ok(None);
     }
-    if dropped == index.columns.len() {
-        if let Some(span) = index.cols_container {
-            return Ok(Some(ColumnPatch::RemoveContainer(span)));
-        }
+    if dropped == index.columns.len()
+        && let Some(span) = index.cols_container
+    {
+        return Ok(Some(ColumnPatch::RemoveContainer(span)));
     }
     Ok(Some(ColumnPatch::Elements(patches)))
 }
@@ -394,11 +394,11 @@ impl RowRenderer<'_> {
                     changed = true;
                     break;
                 }
-                if let Some(address) = mapped {
-                    if self.edit.removed.contains(&address) {
-                        changed = true;
-                        break;
-                    }
+                if let Some(address) = mapped
+                    && self.edit.removed.contains(&address)
+                {
+                    changed = true;
+                    break;
                 }
             }
         }
@@ -620,10 +620,10 @@ fn render_cell_element(
         tag.extend_from_slice(format!(" s=\"{style}\"").as_bytes());
     }
     let (cell_type, body) = render_cell_body(cell, cell.formula().is_some());
-    if let Some(cell_type) = cell_type {
-        if !keep_original_type {
-            tag.extend_from_slice(format!(" t=\"{cell_type}\"").as_bytes());
-        }
+    if let Some(cell_type) = cell_type
+        && !keep_original_type
+    {
+        tag.extend_from_slice(format!(" t=\"{cell_type}\"").as_bytes());
     }
     let mut output = tag;
     if body.is_none() && cell.formula().is_none() {
@@ -848,21 +848,22 @@ impl Visitor for WorkbookScanner<'_> {
     }
 
     fn end(&mut self, element: &Element<'_>) -> Result<(), XlsxError> {
-        if element.depth == 2 && element.local_name() == "sheets" {
-            if let Some(span) = self.part_model.sheets_container.as_mut() {
-                span.end = element.end;
-            }
+        if element.depth == 2
+            && element.local_name() == "sheets"
+            && let Some(span) = self.part_model.sheets_container.as_mut()
+        {
+            span.end = element.end;
         }
-        if element.depth == 3 && element.local_name() == "sheet" {
-            if let Some(entry) = self
+        if element.depth == 3
+            && element.local_name() == "sheet"
+            && let Some(entry) = self
                 .part_model
                 .sheets
                 .iter_mut()
                 .rev()
                 .find(|entry| entry.span.start == element.start)
-            {
-                entry.span.end = element.end;
-            }
+        {
+            entry.span.end = element.end;
         }
         if element.depth == 1 {
             self.part_model.root_end_tag_start = self
@@ -1023,16 +1024,15 @@ impl Visitor for FlatScanner<'_> {
                 .and_then(|prefix| prefix.iter().rposition(|byte| *byte == b'<'))
                 .unwrap_or(element.end);
         }
-        if element.depth == 2 {
-            if let Some(entry) = self
+        if element.depth == 2
+            && let Some(entry) = self
                 .part_model
                 .children
                 .iter_mut()
                 .rev()
                 .find(|entry| entry.span.start == element.start)
-            {
-                entry.span.end = element.end;
-            }
+        {
+            entry.span.end = element.end;
         }
         Ok(())
     }

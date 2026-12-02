@@ -1433,13 +1433,13 @@ impl<'a> Parser<'a> {
         self.observe_reference(element, &local, namespace.as_deref());
         let parent = parent_of(self.nodes.last().copied());
 
-        if let Some(capture) = current_capture(&self.nodes) {
-            if is_tracked_revision(&local) {
-                self.mark_not_editable(
-                    capture,
-                    &format!("contains a tracked revision (<{qualified_name}>)"),
-                );
-            }
+        if let Some(capture) = current_capture(&self.nodes)
+            && is_tracked_revision(&local)
+        {
+            self.mark_not_editable(
+                capture,
+                &format!("contains a tracked revision (<{qualified_name}>)"),
+            );
         }
 
         let node = match parent {
@@ -1556,13 +1556,13 @@ impl<'a> Parser<'a> {
         self.observe_reference(element, &local, namespace.as_deref());
         let parent = parent_of(self.nodes.last().copied());
 
-        if let Some(capture) = current_capture(&self.nodes) {
-            if is_tracked_revision(&local) {
-                self.mark_not_editable(
-                    capture,
-                    &format!("contains a tracked revision (<{qualified_name}>)"),
-                );
-            }
+        if let Some(capture) = current_capture(&self.nodes)
+            && is_tracked_revision(&local)
+        {
+            self.mark_not_editable(
+                capture,
+                &format!("contains a tracked revision (<{qualified_name}>)"),
+            );
         }
 
         match parent {

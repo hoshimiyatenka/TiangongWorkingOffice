@@ -957,10 +957,9 @@ impl Editor {
         if let SlotChange::Replace {
             paragraph, after, ..
         } = change
+            && let Some(paragraph) = self.document.paragraphs_mut().get_mut(*paragraph)
         {
-            if let Some(paragraph) = self.document.paragraphs_mut().get_mut(*paragraph) {
-                paragraph.set_slot_bounds(after.clone());
-            }
+            paragraph.set_slot_bounds(after.clone());
         }
     }
 
@@ -968,10 +967,9 @@ impl Editor {
         if let SlotChange::Replace {
             paragraph, before, ..
         } = change
+            && let Some(paragraph) = self.document.paragraphs_mut().get_mut(*paragraph)
         {
-            if let Some(paragraph) = self.document.paragraphs_mut().get_mut(*paragraph) {
-                paragraph.set_slot_bounds(before.clone());
-            }
+            paragraph.set_slot_bounds(before.clone());
         }
     }
 

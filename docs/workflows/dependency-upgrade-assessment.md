@@ -1,6 +1,6 @@
 # 依赖升级评估：zip 9 与 quick-xml 0.41
 
-- Status: complete（仅评估与试验；**不包含任何版本升级或源码适配**）
+- Status: 历史评估已完成；当前实施状态见[ZIP 9.0.5 迁移报告](zip-9-migration.md)。本文其余评估数字与结论对应当时记录的基线。
 - Branch: `wf/dep-upgrade-assessment`
 - Baseline: `d85c94c`（`integration/phase3-gh`，332 个测试通过）
 - Scope: 只新增本文档。`Cargo.toml`、`Cargo.lock` 与所有 crate 源码/测试均未改动，最终提交后工作区仍解析为 `zip 2.6.1`、`quick-xml 0.37.5`。

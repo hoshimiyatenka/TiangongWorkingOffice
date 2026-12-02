@@ -64,7 +64,10 @@ pub(crate) fn validate_archive_budget<R: Read + Seek>(
         let file = archive
             .by_index_raw(index)
             .map_err(|error| XlsxError::InvalidZip(error.to_string()))?;
-        let name = file.name().to_owned();
+        let name = file
+            .name()
+            .map_err(|error| XlsxError::InvalidZip(error.to_string()))?
+            .into_owned();
         if name.is_empty() {
             return Err(XlsxError::InvalidZip(
                 "the package has an entry with an empty name".to_owned(),

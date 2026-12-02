@@ -498,12 +498,12 @@ impl Visitor for IndexVisitor<'_> {
                 self.index.root_end_tag_start = end_tag_start(self.xml, element.end);
             }
             3 if self.current_row.is_some() && element.local_name() == "row" => {
-                if let Some(index) = self.current_row.take() {
-                    if let Some(row) = self.index.rows.get_mut(index) {
-                        row.span.end = element.end;
-                        if !element.self_closing {
-                            row.end_tag_start = end_tag_start(self.xml, element.end);
-                        }
+                if let Some(index) = self.current_row.take()
+                    && let Some(row) = self.index.rows.get_mut(index)
+                {
+                    row.span.end = element.end;
+                    if !element.self_closing {
+                        row.end_tag_start = end_tag_start(self.xml, element.end);
                     }
                 }
             }
@@ -519,10 +519,9 @@ impl Visitor for IndexVisitor<'_> {
                     .rows
                     .get_mut(index)
                     .and_then(|row| row.cells.last_mut())
+                    && cell.span.start == element.start
                 {
-                    if cell.span.start == element.start {
-                        cell.span.end = element.end;
-                    }
+                    cell.span.end = element.end;
                 }
             }
             _ => {}

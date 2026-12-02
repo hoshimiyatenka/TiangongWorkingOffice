@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | 包版本 | `0.1.0` | `Cargo.toml` `[workspace.package]` |
 | Rust edition | 2024 | 同上 |
-| MSRV | `rust-version = "1.85"`；CI 有 `msrv` job（ubuntu-latest，Rust 1.85.0，`cargo check --workspace --all-targets --locked`），GitHub runner 已通过（提交 `052c257`，运行 `46815766666`，见 [Q-ci.md](../workflows/Q-ci.md)） | 同上 |
+| MSRV | `rust-version = "1.88"`；CI 已配置 `msrv` job（ubuntu-latest，Rust 1.88.0，`cargo check --workspace --all-targets --locked`），本机无 1.88 工具链，尚待 CI 实跑验证 | 同上 |
 | 许可 | `AGPL-3.0-only`（仅第 3 版）+ 第 7(b) 节署名条款 | `Cargo.toml`、[LICENSE](../../LICENSE)、[LICENSE-ATTRIBUTION.md](../../LICENSE-ATTRIBUTION.md) |
 | resolver | 3 | `Cargo.toml` |
 | 工作区成员 | `tiangong-docx`、`tiangong-xlsx`、`tiangong-pptx`、`tiangong-session`、`tiangong-cli` | `Cargo.toml` |
@@ -23,7 +23,7 @@
 | --- | --- | --- | --- |
 | 打开/解析 | 是（WordprocessingML；解析接受 transitional 与 strict 命名空间） | 是（SpreadsheetML；过渡与 strict 关系类型） | 是（PresentationML；过渡与 strict 关系类型） |
 | 文本编辑 | 是，范围项 1–10（见 §4） | 是：单元格值/公式、批量填充、样式序号复制 | 是：形状文本替换、形状位置/尺寸/旋转 |
-| 结构编辑 | 否（段落增删/重排被拒绝） | 是：行列增删、工作表增删改名（公式文本不随引用平移） | 是：幻灯片删除/排序/复制、图片字节替换 |
+| 结构编辑 | DOCX 编辑器可在内存中拆分/合并段落；保真写回拒绝段落数量、身份或顺序变化 | 是：行列增删、工作表增删改名（公式文本不随引用平移） | 是：幻灯片删除/排序/复制、图片字节替换 |
 | 保真写回 | 是（只重写变化的 `<w:t>`，其余部件逐字节复制） | 是（只重写脏工作表/工作簿/关系/内容类型部件） | 是（只重写脏幻灯片/演示文稿部件） |
 | 新建最小包 | 是（纯文本 DOCX，`write_new_docx` / `write_as_new_docx`） | 否 | 否 |
 | 渲染/GUI | 否 | 否 | 否 |
@@ -47,7 +47,7 @@
 - **公开类型**：`CellAddress`、`CellRange`、`MAX_COLUMN_INDEX`、`MAX_ROW_INDEX`；`XlsxError`、`XlsxWarning`；`ImportedXlsx`；编辑 API `EditableWorkbook`、`EditableWorksheet`、`CellInput`、`MAX_SHEET_NAME_CHARACTERS`、`validate_sheet_name`；模型 `Cell`、`CellAlignment`、`CellFormat`、`CellValue`、`ColumnInfo`、`Formula`、`FormulaKind`、`PaneState`、`PreservedPart`、`PreservedPartKind`、`RowInfo`、`Sheet`、`SheetKind`、`SheetPane`、`SheetRelationship`、`SheetRelationshipKind`、`SheetVisibility`、`Styles`、`TargetMode`、`Workbook`、`Worksheet`；`limits` 模块的部件与容器大小上限。
 - **公开函数**：`import_xlsx`、`import_xlsx_file`；编辑类上的 `open`/`open_file`/`from_import`、`sheet_mut`、`insert_sheet`/`rename_sheet`/`remove_sheet`、`write_fidelity_copy`/`write_fidelity_copy_file`，以及工作表上的 `set_cell`/`set_cell_a1`/`set_formula`/`clear_cell`/`clear_formula`/`fill`/`copy_style`/`insert_rows`/`remove_rows`/`insert_columns`/`remove_columns`。
 - **支持格式**：XLSX（`.xlsx`，以及只读导入的宏启用 `.xlsm`，带警告）。`.xlsb`/`.xls` 不支持。
-- **写回能力**：保真另存只重写脏工作表、工作簿、关系与 `[Content_Types].xml`；未改动部件逐字节复制。字符串单元格写为 `inlineStr`，`sharedStrings.xml` 保持不变；公式文本原样保留，行列平移**不**调整公式引用；样式只复制序号，不改 `styles.xml`。文件保存使用临时文件—结构校验—原子替换。会话层已接入该保真保存（`Session::save`/`save_as`）。
+- **写回能力**：保真另存只重写脏工作表、工作簿、关系与 `[Content_Types].xml`；未改动部件逐字节复制。字符串单元格写为 `inlineStr`，`sharedStrings.xml` 保持不变；设置公式会丢弃旧 `<v>` 缓存并由表格应用打开时重算，公式文本本身不计算，行列平移**不**调整公式引用；样式只复制序号，不改 `styles.xml`。文件保存使用临时文件—结构校验—原子替换。会话层已接入该保真保存（`Session::save`/`save_as`).
 - **文档**：[I-xlsx-readonly.md](../workflows/I-xlsx-readonly.md)、[J-xlsx-edit.md](../workflows/J-xlsx-edit.md)。
 
 ### 3.3 `tiangong-pptx`
@@ -102,15 +102,15 @@
 | --- | --- | --- | --- |
 | `quick-xml` | `0.41.0` | 0.41.0 | docx/xlsx/pptx 的 XML 解析 |
 | `similar` | `3.2.1` | 3.2.1 | docx 计算变化文本节点 |
-| `zip` | `2.2.2`（仅 `deflate`） | 2.6.1 | 四个 crate 读写 OPC 包（cli 仅读取 `hash --part`） |
+| `zip` | `9.0.5`（仅 `deflate`） | 9.0.5 | 四个 crate 读写 OPC 包（cli 仅读取 `hash --part`） |
 | `unicode-segmentation` | `1.12.0` | 1.13.3 | docx 字素簇坐标 |
 | `tempfile`（dev） | `3.20.0` | 3.27.0 | 文件级测试 |
 | `sha2`（dev） | `0.10.9` | 0.10.9 | 测试比较部件哈希 |
 | `roxmltree`（dev） | `0.21.2` | 0.21.2 | 独立 XML 良构校验 |
 
 - `tiangong-session` 不引入任何第三方依赖；`tiangong-cli` 只把工作区已在用的同版本 `zip` 变为直接依赖，不新增第三方包。
-- `deny.toml` 的许可允许列表：`MIT`、`Apache-2.0`、`Apache-2.0 WITH LLVM-exception`、`Unicode-3.0`、`0BSD`、`Zlib`、`Unlicense`、`AGPL-3.0-only`；`wildcards = "deny"`，`multiple-versions = "warn"`，无 per-crate 例外。
-- 许可检查只在 CI 的 Linux job 运行（`cargo deny check licenses bans`）。`advisories` 不在 CI 门禁内；按 [Q-ci.md](../workflows/Q-ci.md) 记录，本地运行当前报告 8 条 RustSec 公告（`quick-xml` 0.37.5 与 `zip` 2.6.1），修复依赖升级，属于后续依赖工作流。
+- `deny.toml` 的许可允许列表：`MIT`、`Apache-2.0`、`Apache-2.0 WITH LLVM-exception`、`Unicode-3.0`、`Zlib`、`Unlicense`、`AGPL-3.0-only`；`wildcards = "deny"`，`multiple-versions = "warn"`，无 per-crate 例外。
+- `advisories` job 当前仍为非阻塞；历史快照在旧版 `quick-xml 0.37.5`/`zip 2.6.1` 上报告 8 条公告。锁文件已升级至 `quick-xml 0.41.0`/`zip 9.0.5`，但本机数据库未刷新；须等待 CI 对当前公告库的扫描结果后再称为已验证修复。
 
 ## 6. 不支持 / 已知限制（跨 crate 汇总）
 
@@ -119,9 +119,9 @@
 - **DOCX 不编辑修订、字段与目录**（第 11–12 项）；图片、绘图、公式只保留不编辑；超链接目标、书签名称、列表层级、表格结构、页眉页脚/注释/批注的结构与元数据都只读。
 - **真实 Office 验收只有 WPS 一侧**：2026-12-02 在本机用 `scripts/office/wps-acceptance.ps1` 对确定性合成 DOCX 完成了一次脚本化重开+另存并通过（文本、样式、表格、图片、域、修订均保留，见 [D](../workflows/D-office-acceptance.md)）。本机没有安装 Microsoft Word，`Word.Application` 由 WPS Office 注册，因此 `word-acceptance.ps1` 的通过结果不能算作 Word 验收；Word 侧与跨应用重开仍需外部机器。XLSX/PPTX 没有对应验收脚本。
 - **测试不含 Office/LibreOffice 产物**：XLSX/PPTX 只用测试内构造的最小包验证；LibreOffice、Google Sheets、加密包等生产者未覆盖（I/K 的 Untested 小节）。
-- **MSRV 与 CI**：`msrv` job 使用 1.85.0 跑 `cargo check --all-targets --locked`；本机在 gnu 垫片下通过，GitHub runner（提交 `052c257`，运行 `46815764544`）的 Windows/Linux `check`、`msrv` 与 `dependency licenses` 各 job 也全部通过。MSRV job 只做类型检查，不运行测试。
-- **依赖公告未门禁**：见 §5，`cargo deny check advisories` 当前会失败，修复需要升级 `quick-xml`/`zip`。
+- **MSRV 与 CI**：工作区已把 `rust-version` 提高至 1.88；CI 的 `msrv` job 已改为 Rust 1.88.0 并执行 `cargo check --all-targets --locked`，本机无 1.88 工具链，远端结果待确认。历史 1.85 runner 记录见 [Q-ci.md](../workflows/Q-ci.md)。
+- **依赖公告**：quick-xml 与 zip 已迁移到评估的修复版本；当前 RustSec 数据库扫描尚未由远端 CI 确认，advisory job 暂不阻塞其他门禁。
 - **会话层限制**：最近文件不持久化、无崩溃恢复发现、无跨保存撤销；保存目标只校验扩展名而不重新嗅探内容；`revert` 无冲突检测；占用探测是尽力而为（安全 Rust 无法申请 Win32 共享模式）。
 - **CLI 限制**：`hash` 是 FNV-1a 64 非加密摘要（SHA-256 需新依赖，属后续决策）；`replace` 不支持跨段或 CR/LF；`validate` 只比较段落文本；输出无 JSON/静默模式；`hash --part` 的 ZIP64/加密/压缩方法支持范围取决于工作区共享的 `zip` 读取器。
-- **XLSX 编辑边界**：行列平移不调整公式引用文本；样式定义不可编辑；重命名工作表不重写定义名称/打印区域等引用；会话层未接线。
+- **XLSX 编辑边界**：行列平移不调整公式引用文本；设置公式丢弃旧 `<v>` 缓存，由表格应用打开时重算；样式定义不可编辑；重命名工作表不重写定义名称/打印区域等引用。会话层已接入 XLSX 保真保存。
 - **PPTX 编辑边界**：文本替换要求匹配位于单个 `<a:t>` 内（不合并 run）；复制幻灯片不复制备注/批注；无新建版式幻灯片；图表/动画/母版只读；删除幻灯片不清理孤立媒体。

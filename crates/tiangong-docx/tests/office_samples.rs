@@ -42,7 +42,7 @@ fn read_entries(package: &[u8]) -> Vec<(String, Vec<u8>)> {
     let mut entries = Vec::with_capacity(archive.len());
     for index in 0..archive.len() {
         let mut file = archive.by_index(index).unwrap();
-        let name = file.name().to_owned();
+        let name = file.name().unwrap().into_owned();
         let mut contents = Vec::new();
         file.read_to_end(&mut contents).unwrap();
         entries.push((name, contents));

@@ -217,8 +217,9 @@ impl PptxEditor {
             validate_archive_budget(&mut archive)?;
             let part_names = archive
                 .file_names()
-                .map(str::to_owned)
-                .collect::<BTreeSet<_>>();
+                .map(|name| name.map(|name| name.into_owned()))
+                .collect::<Result<BTreeSet<_>, _>>()
+                .map_err(|error| PptxEditError::InvalidZip(error.to_string()))?;
             let presentation =
                 read_editable_part(&mut archive, &presentation_part, limits::PRESENTATION_BYTES)?;
             let presentation_rels = read_editable_part(
@@ -1055,13 +1056,18 @@ impl PptxEditor {
         validate_archive_budget(&mut archive)?;
         let archive_comment = archive.comment().to_vec();
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
-        writer.set_raw_comment(archive_comment.into_boxed_slice());
+        writer
+            .set_raw_comment(archive_comment.into_boxed_slice())
+            .map_err(|error| PptxEditError::InvalidZip(error.to_string()))?;
         let mut written = BTreeSet::new();
         for index in 0..archive.len() {
             let file = archive
                 .by_index_raw(index)
                 .map_err(|error| PptxEditError::InvalidZip(error.to_string()))?;
-            let name = file.name().to_owned();
+            let name = file
+                .name()
+                .map_err(|error| PptxEditError::InvalidZip(error.to_string()))?
+                .into_owned();
             if self.removed_parts.contains(&name) {
                 continue;
             }
@@ -1314,7 +1320,11 @@ impl PptxEditor {
     /// Refuses to delete a slide that another relationship still targets.
     fn ensure_slide_not_referenced(&self, slide_part: &str) -> Result<(), PptxEditError> {
         let mut archive = open_archive(self.source.package())?;
-        let names = archive.file_names().map(str::to_owned).collect::<Vec<_>>();
+        let names = archive
+            .file_names()
+            .map(|name| name.map(|name| name.into_owned()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| PptxEditError::InvalidZip(error.to_string()))?;
         let own_rels = relationships_part_name(slide_part);
         for name in names {
             if !name.ends_with(".rels")

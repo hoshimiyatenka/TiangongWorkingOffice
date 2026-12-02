@@ -20,7 +20,7 @@ tiangong-pptx = { version = "0.1.0", path = "../tiangong-pptx" }
 tempfile = "3.20.0"
 # MIT; the tests build their own minimal DOCX/XLSX/PPTX packages, because the
 # package builders of the format crates are private to their test binaries.
-zip = { version = "2.2.2", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 
 [lints.rust]
 unsafe_code = "forbid"

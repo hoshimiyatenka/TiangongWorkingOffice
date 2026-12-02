@@ -279,10 +279,10 @@ impl SheetEdit {
         let shift = |set: &BTreeSet<CellAddress>| {
             let mut shifted = BTreeSet::new();
             for address in set {
-                if let Some(index) = op.map(axis.index(*address)) {
-                    if let Some(moved) = axis.rebuild(*address, index) {
-                        shifted.insert(moved);
-                    }
+                if let Some(index) = op.map(axis.index(*address))
+                    && let Some(moved) = axis.rebuild(*address, index)
+                {
+                    shifted.insert(moved);
                 }
             }
             shifted
@@ -546,7 +546,11 @@ impl EditableWorkbook {
             })
             .unwrap_or_else(|| "xl/worksheets".to_owned());
         let archive = open_archive(self.imported.package())?;
-        let existing: BTreeSet<String> = archive.file_names().map(str::to_owned).collect();
+        let existing: BTreeSet<String> = archive
+            .file_names()
+            .map(|name| name.map(|name| name.into_owned()))
+            .collect::<Result<_, _>>()
+            .map_err(|error| XlsxError::InvalidZip(error.to_string()))?;
         for number in 1..=u32::from(u16::MAX) {
             let candidate = format!("{directory}/sheet{number}.xml");
             let used = existing.contains(&candidate)

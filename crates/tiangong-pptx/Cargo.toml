@@ -12,7 +12,7 @@ repository.workspace = true
 # MIT/Apache-2.0; the same version tiangong-docx and tiangong-xlsx use for XML parts.
 quick-xml = "0.41.0"
 # MIT; deflate support is enough to read ordinary PPTX ZIP entries.
-zip = { version = "2.2.2", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 # MIT OR Apache-2.0; temporary directories for the file import test.

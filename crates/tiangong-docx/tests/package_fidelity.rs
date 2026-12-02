@@ -234,7 +234,7 @@ fn zip_parts_with_comment(
 ) -> Vec<u8> {
     let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
     if let Some(comment) = comment {
-        archive.set_comment(comment);
+        archive.set_comment(comment).unwrap();
     }
     for (name, contents) in parts {
         let options = SimpleFileOptions::default().compression_method(method(name));
@@ -253,7 +253,7 @@ fn read_entries(package: &[u8]) -> Vec<(String, Vec<u8>)> {
     let mut entries = Vec::with_capacity(archive.len());
     for index in 0..archive.len() {
         let mut file = archive.by_index(index).unwrap();
-        let name = file.name().to_owned();
+        let name = file.name().unwrap().into_owned();
         let mut contents = Vec::new();
         file.read_to_end(&mut contents).unwrap();
         entries.push((name, contents));
@@ -268,7 +268,7 @@ fn zip_layout(package: &[u8]) -> Vec<(String, CompressionMethod)> {
     let mut layout = Vec::with_capacity(archive.len());
     for index in 0..archive.len() {
         let file = archive.by_index_raw(index).unwrap();
-        layout.push((file.name().to_owned(), file.compression()));
+        layout.push((file.name().unwrap().into_owned(), file.compression()));
     }
     layout
 }

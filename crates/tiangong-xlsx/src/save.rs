@@ -165,15 +165,15 @@ pub(crate) fn plan_fidelity_copy(book: &EditableWorkbook) -> Result<PackagePlan,
         if let Some(relationship_id) = &sheet.relationship_id {
             removed_relationship_ids.insert(relationship_id.clone());
         }
-        if let Some(relationships) = &relationships_part {
-            if let Some(relationship) = relationships.children.iter().find(|child| {
+        if let Some(relationships) = &relationships_part
+            && let Some(relationship) = relationships.children.iter().find(|child| {
                 child
                     .attributes
                     .get("Id")
                     .is_some_and(|id| id == sheet.relationship_id.as_deref().unwrap_or_default())
-            }) {
-                rels_patches.push(Patch::remove(relationship.span));
-            }
+            })
+        {
+            rels_patches.push(Patch::remove(relationship.span));
         }
         if let Some(override_entry) = content_types_part.children.iter().find(|child| {
             child
@@ -491,13 +491,17 @@ pub(crate) fn write_package<W: Write + Seek>(
         .map_err(|error| XlsxError::InvalidZip(error.to_string()))?;
     let comment = archive.comment().to_vec();
     let mut zip = ZipWriter::new(writer);
-    zip.set_raw_comment(comment.into_boxed_slice());
+    zip.set_raw_comment(comment.into_boxed_slice())
+        .map_err(|error| XlsxError::InvalidZip(error.to_string()))?;
     let mut written: BTreeSet<String> = BTreeSet::new();
     for index in 0..archive.len() {
         let file = archive
             .by_index_raw(index)
             .map_err(|error| XlsxError::InvalidZip(error.to_string()))?;
-        let name = file.name().to_owned();
+        let name = file
+            .name()
+            .map_err(|error| XlsxError::InvalidZip(error.to_string()))?
+            .into_owned();
         if plan.removals.contains(&name) {
             continue;
         }

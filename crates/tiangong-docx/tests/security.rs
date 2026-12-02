@@ -330,7 +330,14 @@ fn duplicate_entry_names_collapse_to_one_entry_deterministically() {
     let saved = output.into_inner();
     let mut archive = ZipArchive::new(Cursor::new(saved)).unwrap();
     let names = (0..archive.len())
-        .map(|index| archive.by_index_raw(index).unwrap().name().to_owned())
+        .map(|index| {
+            archive
+                .by_index_raw(index)
+                .unwrap()
+                .name()
+                .unwrap()
+                .into_owned()
+        })
         .collect::<Vec<_>>();
     let mut unique = names.clone();
     unique.sort();
@@ -666,8 +673,10 @@ fn corrupt_containers_are_rejected_without_panicking() {
     // Declare 8 bytes for a 1 MiB part, so only the real read can reject it.
     patch_declared_uncompressed_size(&mut lying, "[Content_Types].xml", 8);
     let error = import(&lying).unwrap_err();
+    let message = reason(&error);
     assert!(
-        reason(&error).contains("decompressed data exceeds"),
+        message.contains("decompressed data exceeds")
+            || message.contains("larger than its declared uncompressed size"),
         "{error}"
     );
 
