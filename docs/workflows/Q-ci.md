@@ -133,11 +133,11 @@ dependency graph and the policy are platform independent in practice.
 `EmbarkStudios/cargo-deny-action@v2` with `command: check advisories`,
 `arguments: --all-features`, `manifest-path: ./Cargo.toml`, and
 `continue-on-error: true`. It needs the RustSec database cloned from GitHub on
-every run, so it is not a required check yet: leaving it blocking while
-`quick-xml` 0.37.5 and `zip` 2.6.1 are still in the lockfile would make every
-run red for a known, already-planned dependency change. The job exists so the
-count is visible on each run; flipping `continue-on-error` to `false` is the
-follow-up once the two upgrades land.
+every run, so it is not a required check yet: leaving it blocking while `zip`
+2.6.1 is still in the lockfile would make every run red for a known,
+already-planned dependency change. The job exists so the count is visible on
+each run; flipping `continue-on-error` to `false` is the follow-up once `zip`
+moves to 9.x.
 
 ## Licence policy (`deny.toml`)
 
@@ -321,15 +321,14 @@ observation of `Swatinem/rust-cache@v2` (the green run reused a warm cache).
 - **Advisories run as a non-blocking job.** `advisories` runs
   `cargo deny check advisories` against the RustSec database with
   `continue-on-error: true` on the scan step, so every run publishes the current
-  count without making `main` red. The first run on the integration branch
+  count without making `main` red. Before the quick-xml upgrade the scan
   reported 8 vulnerabilities: `RUSTSEC-2026-0194`, `RUSTSEC-2026-0195` in
   `quick-xml` 0.37.5, and `RUSTSEC-2026-0367`, `-0368`, `-0369`, `-0429`,
-  `-0545`, `-0548` in `zip` 2.6.1 (several concern `extract` to the filesystem,
-  which this workspace does not use; the `quick-xml` ones are parser
-  denial-of-service and quadratic behaviour). This branch moves `quick-xml` to
-  0.41.0, which clears both of its advisories; the six `zip` ones remain until
-  `zip` moves to 9.x, which needs an MSRV change. Dropping
-  `continue-on-error` is the follow-up once `zip` moves.
+  `-0545`, `-0548` in `zip` 2.6.1. After `quick-xml` moved to 0.41.0 (PR #2)
+  the scan on the integration head reports **6, all in `zip` 2.6.1**: several
+  concern `extract` to the filesystem, which this workspace does not use. The
+  six remain until `zip` moves to 9.x, which needs an MSRV change from 1.85 to
+  1.88. Dropping `continue-on-error` is the follow-up once `zip` moves.
 - **MSRV is a compile check, not a test run.** The `msrv` job now proves the
   workspace type-checks against 1.85.0; it does not execute the test suite on
   1.85. The tests run on stable in `check`. A second test job on the minimum
