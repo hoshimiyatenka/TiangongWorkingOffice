@@ -135,14 +135,26 @@ jobs:
       - name: cargo build --release
         run: cargo build --release --locked
 
+      # `EmbarkStudios/cargo-deny-action` is a Docker action, and this job runs on
+      # windows-latest ("Container action is only supported on Linux"). The tool is
+      # installed as a prebuilt binary instead and run directly, which is the same
+      # check the root `licenses` job performs. The licence graph is
+      # platform-independent in practice: cargo-deny walks every package in the
+      # lockfile, including the packages only some targets pull in.
+      #
       # `--config` names the GUI policy explicitly rather than relying on the
       # working directory, so the root deny.toml can never be picked up by mistake.
-      - name: cargo deny (licenses, bans)
-        uses: EmbarkStudios/cargo-deny-action@v2
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
         with:
-          command: check licenses bans
-          arguments: --all-features --manifest-path apps/tiangong-desktop/Cargo.toml --config apps/tiangong-desktop/deny.toml
-          manifest-path: ./apps/tiangong-desktop/Cargo.toml
+          tool: cargo-deny@0.22.2
+
+      - name: cargo deny (licenses, bans)
+        run: >-
+          cargo deny --all-features
+          --manifest-path apps/tiangong-desktop/Cargo.toml
+          --config apps/tiangong-desktop/deny.toml
+          check licenses bans
 
   # Verifies the declared minimum supported Rust version
   # (`rust-version = "1.89"` in the workspace `Cargo.toml`). Linux only: the MSRV

@@ -7,7 +7,9 @@
 - MSRV job: added on `wf/ci-msrv` (baseline `d85c94c`); see "Jobs and steps"
   and the separate validation subsection below.
 - `gui` job: added with the desktop window workspace (`apps/tiangong-desktop`);
-  see the `gui` subsection. It has not run on a runner yet.
+  see the `gui` subsection. First runner result: everything green except the
+  licence step, which used a Docker action on a Windows runner and was replaced
+  by a native `cargo-deny` binary.
 - Scope: CI configuration, dependency licence policy and documentation only; no
   `crates/*/src` or test file was modified.
 
@@ -100,7 +102,14 @@ So this job exists for that workspace alone. Every step runs with
 | Lint | `cargo clippy --all-targets --locked -- -D warnings` | no `--workspace` here, because this workspace has exactly one member and `--all-targets` is what matters (GPUI's own lints are not in scope) |
 | Test | `cargo test --locked` | the four key-translation tests; rendering, IME and dialogs need a display and are manual acceptance items |
 | Release build | `cargo build --release --locked` | proves the window **links**, which `cargo check` does not — the first MSVC link of this crate happens on the runner, because the development machine's git-bash shadows MSVC's `link.exe` with the Unix `link` |
-| Licences | `cargo-deny-action@v2`, `check licenses bans`, `--all-features --manifest-path apps/tiangong-desktop/Cargo.toml --config apps/tiangong-desktop/deny.toml` | the GUI policy; `--config` is named explicitly so the root `deny.toml` can never be picked up by accident |
+| Licences | `taiki-e/install-action@v2` (`cargo-deny@0.22.2`), then `cargo deny --all-features --manifest-path apps/tiangong-desktop/Cargo.toml --config apps/tiangong-desktop/deny.toml check licenses bans` | the GUI policy; `--config` is named explicitly so the root `deny.toml` can never be picked up by accident |
+
+The licences step does **not** use `EmbarkStudios/cargo-deny-action@v2` like the
+root `licenses` job does: that action is a Docker action, and GitHub refuses to
+run one on `windows-latest` (`Container action is only supported on Linux`). The
+first run of this job failed on exactly that line, after `fmt`, `clippy`, `test`
+and the release link had all passed. The tool is therefore installed as a
+prebuilt binary and run directly.
 
 Windows only: 0.1.0-alpha targets Windows alone, the input path implemented is
 `WM_CHAR`/`WM_IME_COMPOSITION` plus DirectWrite, and a Linux job would need

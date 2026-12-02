@@ -163,7 +163,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings    exit 0
 cargo fmt --all -- --check                                        exit 0
 cargo +1.89.0-x86_64-pc-windows-gnu check --workspace --all-targets --locked   exit 0
 RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --locked            exit 0
-sh scripts/check-docs.sh                                          36 files, 213 links, 0 broken
+sh scripts/check-docs.sh                                          36 files, 214 links, 0 broken
 ```
 
 窗口工作区（`apps/tiangong-desktop`，独立 `Cargo.lock`）：
@@ -188,7 +188,7 @@ Windows 本地跑根工作区需要 `RUSTFLAGS='-C link-arg=-LD:/001_TiangongWor
 - **没有撤销合并。** 每个字符一条撤销事务（`WM_CHAR` 一次一条），连续输入后按 `Ctrl+Z` 只能退一个字符。docx `Editor` 没有 typing coalescing。
 - **XLSX/PPTX 只有占位。** 打开、保存、另存为可用，编辑不可用。这是 P1 范围闸门的既定边界。
 - **仅 Windows。** 依赖 Windows 的 `WM_CHAR`/`WM_IME_*` 路径与 DirectWrite 字体；Linux/macOS 需要各自的输入后端与平台库，CI 也没配。
-- **CI 的 `gui` job 首次运行未经验证。** 本机只有 MinGW GNU 工具链可用（MSVC 的 `link.exe` 在 git-bash 里被 `/usr/bin/link` 遮蔽），因此 MSVC 链接是第一次由 CI 完成。若首次运行失败，失败原因是工具链而不是代码。
+- **CI 的 `gui` job 只在 runner 上跑过一次。** 本机只有 MinGW GNU 工具链可用（MSVC 的 `link.exe` 在 git-bash 里被 `/usr/bin/link` 遮蔽），所以这个 crate 的 MSVC 链接第一次是在 runner 上完成的：`fmt`、`clippy`、`test`、`cargo build --release`（5 分 07 秒）全部通过，随后许可步骤失败——`EmbarkStudios/cargo-deny-action@v2` 是 Docker action，Windows runner 直接拒绝（`Container action is only supported on Linux`）。该步骤已改为安装 `cargo-deny` 二进制后直接调用，见 [Q](Q-ci.md)。
 - **组合串内的选区未绘制。** `replace_and_mark_text_in_range` 的 `new_selected_range` 被忽略，组合串画成一整段下划线、光标在其末尾。
 
 ## Affected files
