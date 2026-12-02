@@ -1,9 +1,9 @@
 # Phase 1 P0 闸门工作流
 
-- Status: in progress（离线范围冻结可推进；在线技术 spike 受本机网络/工具限制）
+- Status: in progress（spike 执行记录见 [phase1-p0-spikes.md](phase1-p0-spikes.md)）
 - Branch: `phase1-p0-offline`
-- Baseline: `9c3cdb5`（`integration/phase3-gh`）
-- Scope: P0 预检、范围决策、接口骨架和六项 spike 验收定义；不包含 GUI/公式 crate 安装，也不伪称 spike 已通过。
+- Baseline: `aee81b9`（远端 CI 全绿）
+- Scope: P0 预检、范围决策、接口骨架和六项 spike 验收定义；实际的 A1/A3/A5/A6 spike 结果单独记录在 `phase1-p0-spikes.md`。
 
 ## Problem / Scope
 
@@ -13,13 +13,13 @@ P0 需要验证桌面 GUI、公式计算、Office 互通和 Windows 安装。当
 
 | 项目 | 状态与证据 | 影响 |
 | --- | --- | --- |
-| crates.io | 用户于 2026-12-02 实测 `cargo search gpui` 与 `curl https://crates.io/api/v1/crates/gpui` 均因 `schannel: failed to receive handshake` 失败；GitHub API 可达 | crates.io 新 crate 获取被阻塞；GitHub 可达不代表 crate registry 可达 |
-| 本地 crate 缓存 | 用户清点 611 个 crate；无 GPUI、winit、egui、wgpu、slint、iced、rhai、evalexpr 等 GUI/公式 crate | GPUI 与公式引擎的真实依赖构建 spike 暂停 |
-| Rust 工具链 | 本机 `rustup toolchain list` 仅见 stable 与 1.85 的 Windows GNU/MSVC 工具链；zip 9.0.5 缓存元数据声明 `rust-version = 1.88` | 依赖适配可在 stable 上继续；本机 MSRV 1.88 实测暂不可做，必须由安装 1.88 的环境/CI 验证 |
-| 打包工具 | 用户核对 `iscc`、`wix`、`makensis`、`signtool` 均不在 PATH；本机复查未发现这些命令 | 本机安装器构建/签名 spike 暂停；可先定义包格式和 VM 验收脚本 |
-| ZIP | `zip-9.0.5` 位于本机 Cargo registry cache | 不依赖 crates.io，可开始 ZIP 迁移；迁移不代表 GUI spike 已解除阻塞 |
+| crates.io | 已恢复：`cargo search gpui` 返回 `gpui = "0.2.2"`，`cargo info gpui` 成功下载；`curl https://crates.io/api/v1/crates/gpui` 返回 403 属 API 限流，不影响 registry | GUI 与公式 crate 可获取，A1/A3 spike 已执行 |
+| 本地 crate 缓存 | 611 个 crate 的快照已过期；本次 A1 探针解析到 709 个 crate、A3 探针 90 个，均在线拉取成功 | 依赖不再是阻塞项 |
+| Rust 工具链 | 本机 `rustup toolchain list` 仍只有 stable(1.99.0) 与 1.85 GNU/MSVC；远端 CI `msrv (Rust 1.88.0)` job 已通过 | 本机 MSRV 1.88 实测仍不可做，由 CI 承担 |
+| 打包工具 | Inno Setup 6.7.3 已装（`C:\Users\Administrator\AppData\Local\Programs\Inno Setup 6\ISCC.exe`）；`makensis`、`signtool`、`wix` 仍不在 PATH | A6 安装器可构建并已跑通安装/卸载；签名仍缺 |
+| ZIP | workspace 已锁 `zip 9.0.5`，远端 advisory 扫描 `advisories ok` | ZIP 不再是阻塞项 |
 
-以上网络失败和缓存盘点为用户提供的 2026-12-02 现场证据；工具链、zip 源码缓存为本轮本机复查。恢复网络/工具后须重新核对状态，不沿用旧阻塞标记。
+以上为 2026-12-02 晚会话实测；详细的 spike 命令、版本、哈希与失败边界见 [phase1-p0-spikes.md](phase1-p0-spikes.md)。
 
 ## 已锁定决策
 
@@ -63,11 +63,15 @@ P0 需要验证桌面 GUI、公式计算、Office 互通和 Windows 安装。当
 | 检查 | 结果 |
 | --- | --- |
 | 代码 API 核对 | 已读 `crates/tiangong-docx/src/editor.rs`、`fidelity.rs`、`docx.rs`、`crates/tiangong-xlsx/src/edit.rs`、`crates/tiangong-pptx/src/lib.rs`、`crates/tiangong-session/src/lib.rs` |
-| crate 与工具链可用性 | 已核对 zip 9.0.5 缓存、`rustup toolchain list`、安装器命令；结果如上 |
-| crates.io 请求 | 本工作流未重试联网；引用用户提供的失败输出，防止对已知故障重复发请求 |
-| Windows GUI/安装 spike | 未执行：依赖未缓存、registry TLS 失败、安装器命令缺失 |
-| Rust 1.88 验证 | 未执行：本机未安装该 toolchain，留待可联网环境/CI |
-| Office 互通 | 未执行：无 GUI spike/真实样本验收证据 |
+| crate 与工具链可用性 | Inno Setup 6.7.3 已装；`rustup toolchain list` 仍无 1.88；见上文表 |
+| A1 GPUI 窗口 | 已执行：709 crate 构建通过，窗口 `hasWindow=True`，中文标题与占位文字渲染正确，8 条组合输入单测通过 |
+| A3 公式语义 | 已执行：`ironcalc 0.9.1` 算术/引用/范围/IF/`#DIV/0!`/`#NAME?`/依赖重算全部符合预期 |
+| A5 样本 | 已执行：3 个合成 DOCX 样本落盘并记录哈希；真实样本仍只有 1 个 WPS 往返 |
+| A6 打包 | 已执行：Inno Setup 编译、静默安装、运行 CLI、静默卸载全部 exit 0 |
+| Rust 1.88 验证 | 远端 CI 通过；本机未安装，未做本地验证 |
+| Office 互通 | 仅 WPS 侧 DOCX 往返；Word 与 XLSX/PPTX 真实样本未执行 |
+
+详细命令与输出见 [phase1-p0-spikes.md](phase1-p0-spikes.md)。
 
 ## Benchmarks
 
@@ -75,10 +79,11 @@ n/a — 本工作流记录阶段门槛与接口，不含运行时实现；桌面
 
 ## Known limitations
 
-- 这份工作流不是 P0 通过证明；阻塞状态会随网络、toolchain、安装器变化而变。
-- A3 的 20–30 函数名单、公式缓存语义与引擎仍需用具体样例和授权许可作最终确认。
-- Office 样本许可、Windows 干净 VM 与真实 WPS/Office 结果尚无记录。
-- zip 升级需另行代码适配与测试；本文件不把 6 条 advisories 视为已修复。
+- 这份工作流不是 P0 通过证明；A1/A3/A6 只证明了技术可行，产品实现尚未开始。
+- A3 的 20–30 函数名单、公式缓存语义与引擎仍需用具体样例和授权许可作最终确认；引入 `ironcalc` 前需把 `BSL-1.0` 加入 `deny.toml`。
+- Office 真实样本严重不足（DOCX 1 个 WPS 往返、XLSX/PPTX 0 个），干净 Win11 VM 与真实 Word 未执行。
+- 安装包未签名，SmartScreen 与升级/回滚路径未验证。
+- zip 6 条旧 advisories 已由 `zip 9.0.5` 清除，远端 advisory job 报 `advisories ok`。
 
 ## Affected files
 

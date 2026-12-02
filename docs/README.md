@@ -37,12 +37,12 @@
 | M | 格式识别与会话管理 | `done` | `ea4ed9e`，三格式保存接线 `82a55b2`；[M-session.md](workflows/M-session.md) |
 | N | 命令行与无界面验证前端 | `done`（仅本地验证；无 Office 产物、无 GUI） | `0c414e4`、`358a804`，三格式导出/校验 `82a55b2`；[N-cli.md](workflows/N-cli.md) |
 | O / P | 桌面前端（窗口、输入法、工具栏等） | `pending`：工作区没有 GUI crate | 未记录 |
-| Q | 持续集成与依赖许可策略 | `in progress`：稳定版 Windows/Linux 与许可 job 已通过历史 runner；MSRV job 已改为 Rust 1.88，等待远端验证 | `78abe85`、`af36c34`、`8069b4a`、`7f50027`；[Q-ci.md](workflows/Q-ci.md)、[.github/workflows/ci.yml](../.github/workflows/ci.yml)、[deny.toml](../deny.toml) |
+| Q | 持续集成与依赖许可策略 | `done`：Windows/Linux、Rust 1.88 MSRV、licenses/bans 与非阻塞 advisories 均已在 `aee81b9` 远端通过 | `78abe85`、`af36c34`、`8069b4a`、`7f50027`；[Q-ci.md](workflows/Q-ci.md)、[.github/workflows/ci.yml](../.github/workflows/ci.yml)、[deny.toml](../deny.toml) |
 | R | 安全与鲁棒性：容器预算、XML 深度/属性、路径穿越、恶意压缩包、损坏包恢复 | `done` | `cc1df5e`；[R-security.md](workflows/R-security.md) |
 | S | 文档和提交规范（本文档） | `done` | `fb015ea`；[S-docs-conventions.md](workflows/S-docs-conventions.md)、[docs/README.md](README.md)、[compatibility-matrix.md](architecture/compatibility-matrix.md)、[scripts/check-docs.sh](../scripts/check-docs.sh) |
 | T | quick-xml 0.41.0 升级（不清 `zip`、不抬 MSRV） | `done` | [T-quickxml-041.md](workflows/T-quickxml-041.md) |
-| U | 第一阶段桌面基础可用版发布计划 | `in progress`：P0 离线范围/接口记录已完成；GPUI/公式/安装器 spike 受本机前置条件阻塞，桌面实现未开始 | [phase1-desktop-release-plan.md](workflows/phase1-desktop-release-plan.md)、[phase1-p0-gates.md](workflows/phase1-p0-gates.md)、[phase1-desktop-interface-rfc.md](architecture/phase1-desktop-interface-rfc.md) |
-| V | ZIP 9.0.5 安全修复与 MSRV 1.88 迁移 | `in progress`：本地全套测试与 stable 门禁通过；Rust 1.88 runner 与在线 advisory 验证待完成 | [zip-9-migration.md](workflows/zip-9-migration.md)、[dependency-upgrade-assessment.md](workflows/dependency-upgrade-assessment.md) |
+| U | 第一阶段桌面基础可用版发布计划 | `in progress`：A1/A3/A6 spike 本机跑通并留证据；A5 真实样本仍缺；桌面产品实现未开始 | [phase1-desktop-release-plan.md](workflows/phase1-desktop-release-plan.md)、[phase1-p0-gates.md](workflows/phase1-p0-gates.md)、[phase1-p0-spikes.md](workflows/phase1-p0-spikes.md)、[phase1-desktop-interface-rfc.md](architecture/phase1-desktop-interface-rfc.md) |
+| V | ZIP 9.0.5 安全修复与 MSRV 1.88 迁移 | `done`：`aee81b9` 上 343 测试、1.88 MSRV、licenses 与 `advisories ok` 全部通过 | [zip-9-migration.md](workflows/zip-9-migration.md)、[dependency-upgrade-assessment.md](workflows/dependency-upgrade-assessment.md) |
 
 说明：
 
