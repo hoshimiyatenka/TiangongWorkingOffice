@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::io::{Cursor, Read, Write};
+use std::path::Path;
 use std::sync::{Arc, Barrier};
 use std::thread;
 
@@ -74,6 +75,58 @@ fn read_part(package: &[u8], name: &str) -> String {
     let mut contents = String::new();
     part.read_to_string(&mut contents).unwrap();
     contents
+}
+
+/// Returns the sorted entry names of a directory, so leftover temporary files
+/// are visible in assertions.
+fn directory_entries(directory: &Path) -> Vec<String> {
+    let mut names = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
+/// Predefined entities and character references resolve to their characters.
+///
+/// quick-xml 0.41 emits every reference as its own `Event::GeneralRef` instead
+/// of folding it into the surrounding `Text` bytes, so this pins that a split
+/// reference still reassembles into one text slot, for both spellings
+/// (`&amp;` and `&#65;`).
+#[test]
+fn predefined_and_character_references_resolve_to_text() {
+    let body = r#"<w:p><w:r><w:t>a&amp;b&lt;c&gt;d&quot;e&apos;f</w:t></w:r></w:p><w:p/><w:p><w:r><w:t>&#65;&#x42;&#x43;</w:t></w:r></w:p>"#;
+    let package = test_package(
+        "word/document.xml",
+        Some("word/document.xml"),
+        &document_xml(body),
+    );
+
+    let imported = import_docx(Cursor::new(package)).unwrap();
+    assert_eq!(
+        imported.document().paragraphs(),
+        &[
+            paragraph(r#"a&b<c>d"e'f"#),
+            Paragraph::new(),
+            paragraph("ABC"),
+        ]
+    );
+}
+
+/// A reference that is not predefined is still an XML error after the split.
+#[test]
+fn an_unknown_reference_is_still_rejected_after_the_split() {
+    let body = r#"<w:p><w:r><w:t>a&unknown;b</w:t></w:r></w:p>"#;
+    let package = test_package(
+        "word/document.xml",
+        Some("word/document.xml"),
+        &document_xml(body),
+    );
+
+    let error = import_docx(Cursor::new(package)).unwrap_err();
+    assert!(matches!(error, DocxError::InvalidXml { .. }), "{error:?}");
+    assert!(error.to_string().contains("unrecognized entity"), "{error}");
 }
 
 #[test]
@@ -157,7 +210,7 @@ fn reports_missing_office_document_relationship() {
 }
 
 #[test]
-fn rejects_table_instead_of_flattening_it() {
+fn table_cell_paragraphs_enter_the_model_without_touching_the_table_markup() {
     let body =
         r#"<w:tbl><w:tr><w:tc><w:p><w:r><w:t>table cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
     let package = test_package(
@@ -165,36 +218,136 @@ fn rejects_table_instead_of_flattening_it() {
         Some("word/document.xml"),
         &document_xml(body),
     );
-    let error = import_docx(Cursor::new(package)).unwrap_err();
-    assert!(
-        matches!(error, DocxError::UnsupportedStructure(ref element) if element == "w:tbl"),
-        "{error:?}"
-    );
+    let imported = import_docx(Cursor::new(package.clone())).unwrap();
+    // Since workflow G tranche 3 a cell paragraph is an ordinary model
+    // paragraph; the table structure around it is markup, not content, so it
+    // never becomes a paragraph of its own and produces no warning.
+    let paragraphs = imported.document().paragraphs();
+    assert_eq!(paragraphs.len(), 1);
+    assert_eq!(paragraphs[0].runs()[0].text(), "table cell");
+    assert!(imported.warnings().is_empty());
+
+    // An unchanged save keeps the whole table element byte-identical.
+    let mut output = Cursor::new(Vec::new());
+    imported.write_fidelity_copy(&mut output).unwrap();
+    let saved = read_part(&output.into_inner(), "word/document.xml");
+    assert!(saved.contains(body), "{saved}");
 }
 
 #[test]
-fn new_file_api_never_overwrites_the_source_or_an_existing_target() {
+fn new_docx_file_output_is_reimportable_and_contains_the_model_text() {
+    let directory = tempfile::tempdir().unwrap();
+    let destination = directory.path().join("created.docx");
+    let document = Document::from_paragraphs([
+        paragraph("天工 Office 新建文档"),
+        Paragraph::new(),
+        paragraph("XML <&> \"quoted\""),
+    ]);
+
+    write_new_docx_file(&document, &destination).unwrap();
+
+    let package = fs::read(&destination).unwrap();
+    let mut archive = ZipArchive::new(Cursor::new(package.clone())).unwrap();
+    let names = (0..archive.len())
+        .map(|index| archive.by_index_raw(index).unwrap().name().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        ["[Content_Types].xml", "_rels/.rels", "word/document.xml"]
+    );
+    let main = read_part(&package, "word/document.xml");
+    assert!(main.contains("天工 Office 新建文档"), "{main}");
+    assert!(main.contains("XML &lt;&amp;&gt;"), "{main}");
+
+    let reopened = import_docx_file(&destination).unwrap();
+    assert_eq!(reopened.document(), &document);
+
+    // The shared file strategy leaves exactly the destination behind.
+    assert_eq!(directory_entries(directory.path()), ["created.docx"]);
+}
+
+#[test]
+fn file_writers_replace_an_existing_destination_without_leaving_temporaries() {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("source.docx");
     let document = Document::from_paragraphs([paragraph("original")]);
     write_new_docx_file(&document, &source).unwrap();
-    let original_bytes = fs::read(&source).unwrap();
 
+    // Saving a new plain-text package onto the import path replaces the file.
     let mut imported = import_docx_file(&source).unwrap();
     imported.document_mut().push_empty_paragraph();
-    let error = imported.write_as_new_docx(&source).unwrap_err();
-    assert!(matches!(error, DocxError::TargetExists(path) if path == source));
-    assert_eq!(fs::read(&source).unwrap(), original_bytes);
+    imported.write_as_new_docx(&source).unwrap();
+    assert_eq!(
+        import_docx_file(&source).unwrap().document(),
+        imported.document()
+    );
+    assert_eq!(directory_entries(directory.path()), ["source.docx"]);
 
+    // A destination that is not a DOCX at all is replaced by a valid package.
     let existing = directory.path().join("existing.docx");
     fs::write(&existing, b"sentinel").unwrap();
-    let error = write_new_docx_file(&document, &existing).unwrap_err();
-    assert!(matches!(error, DocxError::TargetExists(path) if path == existing));
-    assert_eq!(fs::read(&existing).unwrap(), b"sentinel");
+    write_new_docx_file(&document, &existing).unwrap();
+    assert_eq!(
+        import_docx_file(&existing).unwrap().document().paragraphs(),
+        &[paragraph("original")]
+    );
+    assert_eq!(
+        directory_entries(directory.path()),
+        ["existing.docx", "source.docx"]
+    );
 }
 
 #[test]
-fn concurrent_new_file_writers_have_a_single_owner() {
+fn a_destination_in_a_missing_directory_is_rejected_and_creates_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let missing = directory.path().join("missing");
+    let destination = missing.join("output.docx");
+    let document = Document::from_paragraphs([paragraph("text")]);
+
+    let error = write_new_docx_file(&document, &destination).unwrap_err();
+    assert!(
+        matches!(error, DocxError::MissingParentDirectory(ref path) if path == &missing),
+        "{error:?}"
+    );
+    assert!(!missing.exists());
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+
+    // A directory is not a writable document path either.
+    let error = write_new_docx_file(&document, directory.path()).unwrap_err();
+    assert!(
+        matches!(error, DocxError::InvalidDestination(ref path) if path == directory.path()),
+        "{error:?}"
+    );
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn failed_new_docx_write_keeps_the_existing_destination() {
+    let directory = tempfile::tempdir().unwrap();
+    let destination = directory.path().join("target.docx");
+    fs::write(&destination, b"previous bytes").unwrap();
+
+    // Line breaks cannot be represented in the current model, so the payload
+    // build fails after the temporary file was created.
+    let document = Document::from_paragraphs([paragraph("line\rbreak")]);
+    let error = write_new_docx_file(&document, &destination).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            DocxError::InvalidText {
+                paragraph: 0,
+                run: 0,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(fs::read(&destination).unwrap(), b"previous bytes");
+    assert_eq!(directory_entries(directory.path()), ["target.docx"]);
+}
+
+#[test]
+fn concurrent_new_file_writers_leave_one_valid_package() {
     let directory = tempfile::tempdir().unwrap();
     let target = directory.path().join("shared.docx");
     let document = Arc::new(Document::from_paragraphs([paragraph("concurrent 天工")]));
@@ -215,23 +368,14 @@ fn concurrent_new_file_writers_have_a_single_owner() {
         .into_iter()
         .map(|worker| worker.join().unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
-    assert_eq!(
-        results
-            .iter()
-            .filter(
-                |result| matches!(result, Err(DocxError::TargetExists(path)) if path == &target)
-            )
-            .count(),
-        7
+    assert!(
+        results.iter().all(Result::is_ok),
+        "a writer failed to replace the destination: {results:?}"
     );
     assert_eq!(
         import_docx_file(&target).unwrap().document().paragraphs(),
         &[paragraph("concurrent 天工")]
     );
-    let names = fs::read_dir(directory.path())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect::<Vec<_>>();
-    assert_eq!(names, [std::ffi::OsString::from("shared.docx")]);
+    // Eight writers, one destination: every temporary file was cleaned up.
+    assert_eq!(directory_entries(directory.path()), ["shared.docx"]);
 }

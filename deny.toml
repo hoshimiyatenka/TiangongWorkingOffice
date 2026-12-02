@@ -1,0 +1,65 @@
+# Dependency license and ban policy for the Tiangong Office workspace.
+#
+# Checked in CI by `cargo deny check licenses bans` (see
+# .github/workflows/ci.yml). The allow list below is not guesswork: it is the
+# set of SPDX identifiers declared by the crates in Cargo.lock, enumerated with
+#
+#   cargo metadata --format-version 1 --all-features --locked
+#
+# and re-verified with `cargo deny check licenses` (see docs/workflows/Q-ci.md).
+
+[graph]
+# Resolve the graph exactly as the build does, for every feature.
+all-features = true
+
+[licenses]
+# Every identifier that actually occurs in the dependency tree:
+#   MIT                                   quick-xml, zip, simd-adler32, generic-array,
+#                                         and the MIT half of ~30 dual-licensed crates
+#   Apache-2.0                            similar, zopfli, and the Apache-2.0 half above
+#   Apache-2.0 WITH LLVM-exception        rustix, linux-raw-sys
+#   Unicode-3.0                           unicode-ident (MIT OR Apache-2.0) AND Unicode-3.0
+#   0BSD                                  adler2
+#   Zlib                                  miniz_oxide
+#   Unlicense                             memchr
+#   AGPL-3.0-only                         the three workspace crates themselves
+#
+# Deliberately absent because nothing in the lockfile uses it: BSD-2-Clause,
+# BSD-3-Clause, ISC, MPL-2.0. Adding a dependency under one of those licenses is
+# meant to fail this check and to be a conscious review decision.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "Unicode-3.0",
+    "0BSD",
+    "Zlib",
+    "Unlicense",
+    "AGPL-3.0-only",
+]
+
+# Crate manifests in this tree all carry a machine-readable license field, so
+# license files are only parsed as a fallback; keep the detection strict.
+confidence-threshold = 0.93
+
+# No per-crate exceptions: the global allow list is sufficient for the whole
+# graph today. Note that r-efi (LGPL-2.1-or-later alternative) is reachable only
+# from a UEFI target, which is not part of the graph; on any other target its
+# MIT alternative satisfies the policy.
+exceptions = []
+
+[licenses.private]
+# Workspace crates are checked like any other crate (they are AGPL-3.0-only).
+ignore = false
+
+[bans]
+# Duplicate versions are reported but do not fail the build: transitive bumps
+# from different crates are frequent and not a licence concern.
+multiple-versions = "warn"
+# A `*` requirement makes builds unreproducible; fail on it.
+wildcards = "deny"
+highlight = "all"
+# Nothing is globally banned yet; keep the lists explicit for future rules.
+deny = []
+skip = []
+skip-tree = []
