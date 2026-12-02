@@ -15,7 +15,7 @@ P0 需要验证桌面 GUI、公式计算、Office 互通和 Windows 安装。当
 | --- | --- | --- |
 | crates.io | 已恢复：`cargo search gpui` 返回 `gpui = "0.2.2"`，`cargo info gpui` 成功下载；`curl https://crates.io/api/v1/crates/gpui` 返回 403 属 API 限流，不影响 registry | GUI 与公式 crate 可获取，A1/A3 spike 已执行 |
 | 本地 crate 缓存 | 611 个 crate 的快照已过期；本次 A1 探针解析到 709 个 crate、A3 探针 90 个，均在线拉取成功 | 依赖不再是阻塞项 |
-| Rust 工具链 | 本机 `rustup toolchain list` 仍只有 stable(1.99.0) 与 1.85 GNU/MSVC；远端 CI `msrv (Rust 1.88.0)` job 已通过 | 本机 MSRV 1.88 实测仍不可做，由 CI 承担 |
+| Rust 工具链 | 本机已装 1.89 GNU 与 stable；`cargo +1.89.0-x86_64-pc-windows-gnu check --workspace --all-targets --locked` 通过 | 无（本机可复现） |
 | 打包工具 | Inno Setup 6.7.3 已装（`C:\Users\Administrator\AppData\Local\Programs\Inno Setup 6\ISCC.exe`）；`makensis`、`signtool`、`wix` 仍不在 PATH | A6 安装器可构建并已跑通安装/卸载；签名仍缺 |
 | ZIP | workspace 已锁 `zip 9.0.5`，远端 advisory 扫描 `advisories ok` | ZIP 不再是阻塞项 |
 
@@ -24,7 +24,7 @@ P0 需要验证桌面 GUI、公式计算、Office 互通和 Windows 安装。当
 ## 已锁定决策
 
 - XLSX 首版限定为 20–30 个基础函数，不承诺完整 Excel 公式兼容。
-- ZIP 升级目标为 `9.0.5`，接受其 MSRV 下限并将工作区声明升至 Rust `1.88`；与 P0 离线工作并行。
+- ZIP 升级目标为 `9.0.5`，接受其 MSRV 下限并将工作区声明升至 Rust `1.88`；A3 接入 IronCalc 后再升至 `1.89`（`statrs 0.19.1` 的硬下限）；与 P0 离线工作并行。
 - 未支持公式保留公式文本，并在应用中标为未计算；缓存值写回规则需与计算器语义共同定稿。建议：只有本应用重新计算得到的有效结果才写缓存；未计算公式保留原公式、丢弃可能陈旧的 `<v>`，并请求 Excel/WPS 打开时重算。此规则需覆盖依赖变化、错误值与循环引用测试。
 
 ## 六项 spike 与验收
@@ -63,12 +63,12 @@ P0 需要验证桌面 GUI、公式计算、Office 互通和 Windows 安装。当
 | 检查 | 结果 |
 | --- | --- |
 | 代码 API 核对 | 已读 `crates/tiangong-docx/src/editor.rs`、`fidelity.rs`、`docx.rs`、`crates/tiangong-xlsx/src/edit.rs`、`crates/tiangong-pptx/src/lib.rs`、`crates/tiangong-session/src/lib.rs` |
-| crate 与工具链可用性 | Inno Setup 6.7.3 已装；`rustup toolchain list` 仍无 1.88；见上文表 |
+| crate 与工具链可用性 | Inno Setup 6.7.3 已装；`rustup toolchain list` 已有 1.89 GNU；见上文表 |
 | A1 GPUI 窗口 | 已执行：709 crate 构建通过，窗口 `hasWindow=True`，中文标题与占位文字渲染正确，8 条组合输入单测通过 |
 | A3 公式语义 | 已执行：`ironcalc 0.9.1` 算术/引用/范围/IF/`#DIV/0!`/`#NAME?`/依赖重算全部符合预期 |
 | A5 样本 | 已执行：3 个合成 DOCX 样本落盘并记录哈希；真实样本仍只有 1 个 WPS 往返 |
 | A6 打包 | 已执行：Inno Setup 编译、静默安装、运行 CLI、静默卸载全部 exit 0 |
-| Rust 1.88 验证 | 远端 CI 通过；本机未安装，未做本地验证 |
+| Rust 1.89 验证 | 本机安装 1.89 GNU 并通过 `check --workspace --all-targets --locked` |
 | Office 互通 | 仅 WPS 侧 DOCX 往返；Word 与 XLSX/PPTX 真实样本未执行 |
 
 详细命令与输出见 [phase1-p0-spikes.md](phase1-p0-spikes.md)。

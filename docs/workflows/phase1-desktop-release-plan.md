@@ -74,7 +74,7 @@ P0 可并行，但 P1 依赖 A0/A1 的技术闸门；P2 三格式可并行；P3/
 3. XLSX 当前无公式重算引擎接入，设置公式时丢弃缓存值，行列结构变动也不翻译公式引用。A3 spike 已验证 IronCalc 0.9.1 可求值四则/引用/范围/错误/跨表（39 个候选函数全部通过），但**许可未决、20–30 函数名单未冻结、三态缓存模型未实现**。许可落定前公式功能只读/未计算。
 4. PPTX 已有形状文本/几何和图片替换 API，但无渲染器；A4 的坐标映射、选择命中、分组/层级交互需要独立验证。
 5. 真实 WPS 证据已覆盖三格式：DOCX 有 WPS Writer 往返样本，XLSX/PPTX 有 WPS 自产样本并完成"本仓库读写 → WPS 重开"闭环。Microsoft Word/Excel/PowerPoint 侧仍无任何样本与证据；样本数量也远低于每格式 10 个的闸门。见 [phase1-p0-decisions.md](phase1-p0-decisions.md)。
-6. zip 9.0.5 已获采用，工作区 MSRV 随之提升至 1.88。本机仍未安装 1.88 工具链，MSRV 结论由远端 CI 承担；CI 的 advisory/license 已在 `9c1e5fe` 上确认（`advisories ok`、`licenses ok`）。
+6. zip 9.0.5 已获采用，工作区 MSRV 随之提升至 1.88；A3 接入 IronCalc 后因 `statrs 0.19.1` 再升至 **1.89**，本机已装 1.89 GNU 并实测 `check --workspace --all-targets --locked` 通过。CI 的 advisory/license 已在 `9c1e5fe` 上确认（`advisories ok`、`licenses ok`）。
 7. 本机 GPUI 与公式依赖现已可下载并构建；Inno Setup 6.7.3 已安装，`iscc`/`wix`/`makensis`/`signtool` 仍不在 PATH，签名证书缺失。
 8. 项目 README、兼容性矩阵与交接报告有阶段性旧状态；本轮已按 [phase1-p0-decisions.md](phase1-p0-decisions.md) 收敛。
 

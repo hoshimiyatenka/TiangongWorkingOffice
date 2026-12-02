@@ -85,7 +85,7 @@ UI 不应只根据扩展名判断格式，也不应自行改变 Session 保存�
 | DOCX 可写范围 | 限于 fidelity writer 经样例验证的编辑集；先证明 split/merge 持久化行为 | 支持/拒绝样例、错误 UI、保存失败时源文件哈希不变 |
 | XLSX 公式名单/缓存 | 按 §5；函数逐项冻结 | 真实 WPS/Excel 公式样例与计算一致性记录 |
 | PPTX 坐标/层级 | 明确 EMU→逻辑像素→屏幕像素映射及旋转/分组策略 | 已知坐标 fixture、命中测试和重开结果 |
-| 依赖/打包 | zip 9.0.5 + MSRV 1.88 **已落地**（`9c1e5fe` 远端全绿）；安装器已用 Inno Setup 6.7.3 跑通 CLI 闭环 | 1.88 CI、依赖 license/advisory、Win11 VM 安装验收 |
+| 依赖/打包 | zip 9.0.5 + IronCalc 公式引擎 **已落地**；MSRV 1.89（`statrs 0.19.1` 下限）本机实测通过；安装器已用 Inno Setup 6.7.3 跑通 CLI 闭环 | 1.89 CI、依赖 license/advisory、Win11 VM 安装验收 |
 
 ## 7. 版本与兼容性
 

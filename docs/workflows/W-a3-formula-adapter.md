@@ -61,7 +61,7 @@ impl EditableWorksheet {
 
 ## Compatibility
 
-- **不抬 MSRV**：crate 用 workspace 的 `rust-version = "1.88"`；`ironcalc 0.9.1` 的依赖面已在 T2 中解决（要求 `quick-xml ^0.42`，工作区已是 0.42.0）。
+- **MSRV 1.88 → 1.89**：`ironcalc_base 0.9.1` 无条件依赖 `statrs ^0.19.1`，而 `statrs 0.19.1` 声明 `rust-version = "1.89.0"`，0.19.0 不满足 `^0.19.1`，也没有更旧的可选 `ironcalc`。因此工作区 `rust-version` 与 CI `msrv` job 一并从 1.88 推到 1.89；本机 `cargo +1.89.0-x86_64-pc-windows-gnu check --workspace --all-targets --locked` 通过。XML 依赖面已在 T2 中解决（要求 `quick-xml ^0.42`，工作区已是 0.42.0）。
 - **许可**：见 [phase1-p0-decisions.md §2.3](phase1-p0-decisions.md)。`ryu 1.0.23` 是 `Apache-2.0 OR BSL-1.0` 双许可，走 Apache 分支；`deny.toml` 未改动。
 - **既有行为不变**：`set_formula`、`fill`、`clear_formula` 的语义没有变化；`set_formula_with_cache` 是新增路径。`FormulaCache` 是新增导出，不破坏既有调用点。
 - **解包错误语义**：ZIP 层或应用层仍按原有 `XlsxError` 报告；本 crate 只新增 `FormulaError::{Serialize,Load,Write}`。

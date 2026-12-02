@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | 包版本 | `0.1.0` | `Cargo.toml` `[workspace.package]` |
 | Rust edition | 2024 | 同上 |
-| MSRV | `rust-version = "1.88"`；CI 已配置 `msrv` job（ubuntu-latest，Rust 1.88.0，`cargo check --workspace --all-targets --locked`），本机无 1.88 工具链，尚待 CI 实跑验证 | 同上 |
+| MSRV | `rust-version = "1.89"`；CI `msrv` job（ubuntu-latest，Rust 1.89.0，`cargo check --workspace --all-targets --locked`）；本机已装 1.89 并实测通过 | 同上 |
 | 许可 | `AGPL-3.0-only`（仅第 3 版）+ 第 7(b) 节署名条款 | `Cargo.toml`、[LICENSE](../../LICENSE)、[LICENSE-ATTRIBUTION.md](../../LICENSE-ATTRIBUTION.md) |
 | resolver | 3 | `Cargo.toml` |
 | 工作区成员 | `tiangong-docx`、`tiangong-xlsx`、`tiangong-pptx`、`tiangong-session`、`tiangong-cli` | `Cargo.toml` |
@@ -119,7 +119,7 @@
 - **DOCX 不编辑修订、字段与目录**（第 11–12 项）；图片、绘图、公式只保留不编辑；超链接目标、书签名称、列表层级、表格结构、页眉页脚/注释/批注的结构与元数据都只读。
 - **真实 Office 验收只有 WPS 一侧**：2026-12-02 在本机用 `scripts/office/wps-acceptance.ps1` 对确定性合成 DOCX 完成了一次脚本化重开+另存并通过（文本、样式、表格、图片、域、修订均保留，见 [D](../workflows/D-office-acceptance.md)）。本机没有安装 Microsoft Word，`Word.Application` 由 WPS Office 注册，因此 `word-acceptance.ps1` 的通过结果不能算作 Word 验收；Word 侧与跨应用重开仍需外部机器。XLSX/PPTX 没有对应验收脚本。
 - **测试不含 Office/LibreOffice 产物**：XLSX/PPTX 只用测试内构造的最小包验证；LibreOffice、Google Sheets、加密包等生产者未覆盖（I/K 的 Untested 小节）。
-- **MSRV 与 CI**：工作区已把 `rust-version` 提高至 1.88；CI 的 `msrv` job 已改为 Rust 1.88.0 并执行 `cargo check --all-targets --locked`，本机无 1.88 工具链，远端结果待确认。历史 1.85 runner 记录见 [Q-ci.md](../workflows/Q-ci.md)。
+- **MSRV 与 CI**：工作区 `rust-version` 为 1.89（`statrs 0.19.1` 的硬下限，由 `ironcalc_base 0.9.1` 引入）；CI 的 `msrv` job 固定 Rust 1.89.0 并执行 `cargo check --all-targets --locked`；本机已装 1.89 并实测通过。1.85→1.88→1.89 的演进见 [Q-ci.md](../workflows/Q-ci.md)。
 - **依赖公告**：quick-xml 与 zip 已迁移到评估的修复版本；当前 RustSec 数据库扫描尚未由远端 CI 确认，advisory job 暂不阻塞其他门禁。
 - **会话层限制**：最近文件不持久化、无崩溃恢复发现、无跨保存撤销；保存目标只校验扩展名而不重新嗅探内容；`revert` 无冲突检测；占用探测是尽力而为（安全 Rust 无法申请 Win32 共享模式）。
 - **CLI 限制**：`hash` 是 FNV-1a 64 非加密摘要（SHA-256 需新依赖，属后续决策）；`replace` 不支持跨段或 CR/LF；`validate` 只比较段落文本；输出无 JSON/静默模式；`hash --part` 的 ZIP64/加密/压缩方法支持范围取决于工作区共享的 `zip` 读取器。

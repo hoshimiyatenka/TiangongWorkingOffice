@@ -12,7 +12,7 @@
 | 项目 | 现状 | 证据 |
 | --- | --- | --- |
 | crates.io | **已恢复** | `cargo search gpui` 返回 `gpui = "0.2.2"`；`cargo info gpui` 成功下载 crate；`curl https://crates.io/api/v1/crates/gpui` 返回 403 是 API 端限流，不影响 registry 下载 |
-| Rust 1.88 | 本机仍**未安装** | `rustup toolchain list` 只有 stable(1.99.0) 与 1.85 GNU/MSVC；远端 CI `msrv (Rust 1.88.0)` 已通过 |
+| Rust 1.89 | 本机**已安装** | `cargo +1.89.0-x86_64-pc-windows-gnu check --workspace --all-targets --locked` 通过；1.88 因 `statrs 0.19.1` 不够用 |
 | Inno Setup 6 | **已安装** | `winget install --id JRSoftware.InnoSetup` → `C:\Users\Administrator\AppData\Local\Programs\Inno Setup 6\ISCC.exe`（6.7.3） |
 | WiX / NSIS / signtool | 仍缺失 | `Get-Command iscc, makensis, signtool, wix` 中除 iscc 外全部 MISSING |
 | 签名证书 | 无 | 无可用代码签名证书，安装包按设计为未签名 |
@@ -205,7 +205,7 @@ n/a — 本轮是可行性 spike；仅记录编译耗时（A1 首次 3m24s、A3 
 ## Known limitations
 
 - 探针位于未跟踪的 `.agents/probe-a1-gpui`、`.agents/probe-a3-formula`，不是工作区成员，不会进入 CI；它们只证明依赖可构建与语义可用，不是产品代码。
-- 本机 Rust 1.88 未安装，MSRV 结论依赖远端 CI。
+- 本机 Rust 1.89 已安装，MSRV 结论可本地复现。
 - A1 的真实 IME 候选窗与 A6 的干净 VM 均需人工执行，不能由本文件替代。
 - A3 引擎许可需补 `BSL-1.0` 到 `deny.toml`；引入前必须重跑 `cargo deny check licenses bans`。
 - A5 已完成三格式真实 WPS 样本的「本仓库读写 → WPS 重开」闭环，但样本**数量**仍远低于闸门要求的每种格式 10 个，且无微软 Office 样本。

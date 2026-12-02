@@ -120,7 +120,7 @@ P1 退出条件见 [phase1-desktop-release-plan.md §4](phase1-desktop-release-p
 - XLSX 公式状态与缓存规则有自动化测试。
 - PPTX 坐标、选择与只读对象有固定样例测试。
 - 至少一组每格式真实 WPS 往返样本。
-- CI 保持 Windows/Linux、Rust 1.88、licenses、advisories 全绿。
+- CI 保持 Windows/Linux、Rust 1.89、licenses、advisories 全绿。
 
 ## 6. Tests / Verified
 
