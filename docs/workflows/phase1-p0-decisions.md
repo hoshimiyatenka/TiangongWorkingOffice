@@ -84,7 +84,7 @@ ZIP/MSRV/CI 已完成；**当前不能宣布完整 P0 通过**。判定为**条�
 | --- | --- | --- | --- | --- |
 | A1 桌面壳 | A1 | 技术可行 | 709 crate 构建成功；8 条 `TextBuffer` 单测通过；窗口 700×420 截图中文正常；gpui `EntityInputHandler` 8 方法契约已核对 | 真实微软拼音/搜狗候选窗、焦点往返、剪贴板、DPI 100/150/200 人工验收；`bounds_for_range` 接 `ShapedLine` |
 | A2 DOCX 写回 | A2 | 范围未定 | RFC 边界复核；`UnsupportedFidelityEdit` 路径已确认 | 写回编辑集冻结；拆分/合并持久化设计与 WPS/Word 往返 |
-| A3 XLSX 公式 | A3 | 已接线 | 39 函数验证；许可审查完成（`deny.toml` 无需改动）；28 函数冻结并由 contract test 锁定；三态缓存写回已实现（`tiangong-formula`，354 测试全绿） | WPS 重开交叉验证；增量重算；结构编辑后的引用翻译 |
+| A3 XLSX 公式 | A3 | 已接线并交叉验证 | 39 函数验证；许可审查完成（`deny.toml` 无需改动）；28 函数冻结并由 contract test 锁定；三态缓存写回已实现（`tiangong-formula`，354 测试全绿）；WPS 重开交叉验证通过（6 计算 + 1 未支持，`msrv 1.89` CI 全绿） | 增量重算；结构编辑后的引用翻译；微软 Excel 交叉验证 |
 | A4 PPTX 画布 | A4 | 未开始 | `PptxEditor` 形状 API 已梳理；占位符无几何限制已实测 | EMU→逻辑像素→屏幕像素映射；静态画布；命中测试；只读对象行为 |
 | A5 Office 样本 | A5 | 三格式 WPS 闭环通过 | WPS 自产 xlsx/pptx + DOCX 往返；三向闭环全 `[ok]`；WPS COM 重开全 `ok` | 每格式 3 个（P1）/10 个（P3）样本；微软 Office 样本；图表/SmartArt/样式/批注覆盖 |
 | A6 打包 | A6 | CLI 闭环 | Inno Setup 6.7.3 编译通过；静默安装/运行/卸载 exit 0 | GUI 产物 Inno Setup 脚本；干净 Win11 VM；签名策略；升级/回滚 |

@@ -94,6 +94,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings    exit 0
 cargo fmt --all -- --check                  exit 0
 cargo deny check licenses bans              bans ok, licenses ok
 cargo deny check advisories                 advisories ok
+cargo +1.89.0-x86_64-pc-windows-gnu check --workspace --all-targets --locked   exit 0
 sh scripts/check-docs.sh                    29 files, 147 relative links, 0 broken
 ```
 
@@ -106,10 +107,28 @@ Windows 本地跑需要 `RUSTFLAGS='-C link-arg=-LD:/001_TiangongWorkingOffice/t
 - **共享公式子单元格不重算**：它们没有自己的文本，被报为 `Unreadable`，缓存清空。
 - **数组/复合结果不能缓存**：`CellType::Array`、`CompoundData` 报错放弃该格。
 - **`#CIRC!` 与 Excel 行为不同**：本机留空缓存让读方重算，Excel 显示 0。发布说明必须写明。
-- **未与 WPS 重开交叉验证**：本轮只有单元测试与内存断言，还没有把 A3 产出的工作簿用 `KET.Application` 重开核对显示值。这属于 A5 的下一个样本任务。
+- **WPS 交叉验证只覆盖一个样本**：见下方 "WPS 重开交叉验证" 节。单一 WPS 自产工作簿，未覆盖微软 Excel、未覆盖文本/布尔/错误三种缓存类型的实际显示。
 - **引擎版本锁定**：`ironcalc 0.9.1` 的白名单行为与错误码按实测写死；升级引擎必须重跑 `every_frozen_function_is_evaluated_and_cached`。
 
-## Affected files
+## WPS 重开交叉验证（2026-12-02）
+
+用真实的 WPS 自产样本 `wps-authored.xlsx`（10,509 B，SHA-256 `c601522aa0d93f33e324cee6e50ea12c0f3f141d967634632553f2efa29a57f1`）跑一次完整链路：改 `B2=7`、给 `D2` 写 `=B2+C2`、给 `D3` 写 `=VLOOKUP(1,B2:C4,2,FALSE)` → `recalculate` → 保真另存为 `wps-a3-recalculated.xlsx`（10,530 B）。
+
+`recalculate` 报告 7 个公式单元格：6 个 `Calculated`、1 个 `Unsupported { function: "VLOOKUP" }`。
+
+再用 `KET.Application`（WPS 表格，`Visible=$false`，只读打开）重开该文件：
+
+| 单元格 | 公式 | WPS 显示 | 结论 |
+| --- | --- | --- | --- |
+| `C2` | `=B2*2` | `14` | 缓存与引擎一致（原缓存 240 已被替换） |
+| `D2` | `=B2+C2` | `21` | 新增公式的缓存生效 |
+| `B6` | `=SUM(B2:B4)` | `307` | 依赖已变、缓存随之更新（原 420） |
+| `B7` | `=AVERAGE(B2:B4)` | `102.333333333333` | 同上（原 140） |
+| `D3` | `=VLOOKUP(1,B2:C4,2,FALSE)` | COM `Value2` = `-2146826246`（即 `#NAME?`） | **未缓存，WPS 自行重算**，证明清空缓存后读取方会重算，不会沿用陈旧值 |
+| `A9` / `B9` | 文本 | `一本工作簿` / `指定性内容` | CJK 文本未受影响 |
+
+工作表数仍为 2。这一步同时验证了 `Unsupported` 分支的实际后果：白名单外的公式在 WPS 里由应用自己算出错误，而不是由我们写进一个可能过期的值。
+
 
 - `Cargo.toml`：workspace `members` 增加 `crates/tiangong-formula`
 - `Cargo.lock`：新增 `ironcalc`、`ironcalc_base` 及其依赖
