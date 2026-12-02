@@ -3,30 +3,31 @@
 - 审核日期：2026-12-02
 - 审核轮次：最终收口复核
 - 审核分支：`integration/phase3-gh`
-- 审核基线：`052c257`
+- 审核基线：`d1f92ff`
 - 审核范围：S1 会话层保存接线、S3 依赖升级评估、性能重测、CI、远端同步、工作树清理与后续验收
 - 审核依据：当前 Git 状态、提交历史、集成索引、性能报告、依赖评估、CI 回执、兼容性矩阵和本轮执行记录
 
 ## 审核结论
 
-本方案已经完成本地集成收口和 GitHub CI 验证，且审查入口已建立。HEAD `052c257` 与本地 `origin/integration/phase3-gh` 跟踪引用一致，PR #1 的 CI 全部通过、`mergeStateStatus=CLEAN`。
+本方案已经完成本地集成收口和 GitHub CI 验证，且审查入口已建立。HEAD `d1f92ff` 与本地 `origin/integration/phase3-gh` 跟踪引用一致，PR #1 的 CI 全部通过、`mergeStateStatus=CLEAN`。
 
-本轮保留两项后续工作。真实 Microsoft Word 重开仍需要外部 Windows 机器（WPS 侧已于 2026-12-02 在本机脚本化通过），依赖公告修复需要另开依赖升级工作流（quick-xml 0.41.0 已在分支 `wf-dep-quickxml-041` 的 `12a62ba` 完成，zip 9.x 待做）。`main` 合并等待 PR 审查决定。
+本轮保留两项后续工作。真实 Microsoft Word 重开仍需要外部 Windows 机器（WPS 侧已于 2026-12-02 在本机脚本化通过），依赖公告只剩 `zip` 的 6 条（quick-xml 0.41.0 已通过 PR #2 合并为 `febcc15`，zip 9.x 因 MSRV 1.85→1.88 待定）。`main` 合并等待 PR 审查决定。
 
 ## 当前状态
 
 | 项目 | 状态 | 证据 |
 | --- | --- | --- |
 | 集成分支 | `integration/phase3-gh` | 当前工作树分支 |
-| 集成提交 | `052c257` | 验收脚本修复与 WPS 重开记录，已推送 |
-| 远端集成分支 | 已推送并同步 | `git ls-remote` 指向 `052c257` |
+| 集成提交 | `d1f92ff` | quick-xml 0.41.0 合并（`febcc15`）后的文档校正，已推送 |
+| 远端集成分支 | 已推送并同步 | `origin/integration/phase3-gh` 指向 `d1f92ff` |
 | `main` | 本轮未合并、未推送 | 本地 `main` 为 `a9725fd`，`origin/main` 为 `6cdd285`，本地领先 1 个既有提交 |
 | 工作树 | 只有主工作树 | `git worktree list` 返回单项 |
 | 本地分支 | 48 个 | 工作流分支保留用于追溯 |
 | 工作区测试 | 337 passed | 本地门禁已重跑，GitHub Windows/Linux check 也成功 |
-| 文档链接 | 21 个文件、112 条链接、0 断链 | `scripts/check-docs.sh` 等价校验 |
-| 远端 CI | PR #1 最新两次运行全部通过 | `46815766666`、`46815764544`（Windows/Linux check、MSRV 1.85.0、licenses） |
-| 审核文档 | 已提交并推送 | `052c257` 后本文件继续更新；正文基线已改为 `052c257` |
+| 文档链接 | 22 个文件、113 条链接、0 断链（未计未跟踪的 `phase1-desktop-release-plan.md`；含它时 23/114） | `scripts/check-docs.sh`（Windows 下直接执行） |
+| 远端 CI | PR #1 最新运行全部通过 | `46841837319`（check ×2、MSRV 1.85.0 ×2、advisories 非阻塞 ×2、licenses ×2） |
+| 审核文档 | 已提交并推送 | `052c257` 之后又经 `be1990c`/`d1f92ff` 更新，基线已改为 `d1f92ff` |
+| 依赖公告 | 剩 6 条，全部 `zip` | 运行 `46841837319`；quick-xml 两条已随 PR #2 消失 |
 | 审查入口 | 已创建 | https://github.com/hoshimiyatenka/TiangongWorkingOffice/pull/1 ，`mergeable=CLEAN` |
 | 真实 Office | WPS 侧通过，Word 待外部 | 2026-12-02 本机 `wps-acceptance.ps1` `checksPassed=true`；本机 `Word.Application` 由 WPS 注册，Microsoft Word 侧仍需外部机器 |
 | 依赖公告 | 已评估，未升级 | 锁文件仍为 `zip 2.6.1` 与 `quick-xml 0.37.5` |
@@ -109,7 +110,7 @@ GitHub Actions 的三次运行均成功，覆盖 Windows check、Ubuntu check、
 
 代码集成收口和 CI 验证的完成条件已经满足。最终审核文档已经整理完成并推送到集成分支，审查入口已建立。
 
-- 集成分支提交与远端引用一致为 `052c257`，PR #1 的 CI 全部通过
+- 集成分支提交与远端引用一致为 `d1f92ff`，PR #1 的 CI 全部通过
 - 代码和 CI 修复均有提交与验证记录，最终审核文档已经推送
 - 本地门禁通过，PR #1 的两次 GitHub 运行通过
 - `docs/README.md`、Q 报告和兼容性矩阵已同步
@@ -137,11 +138,12 @@ GitHub Actions 的三次运行均成功，覆盖 Windows check、Ubuntu check、
 
 ## Verification
 
-- Local fmt, clippy, 337 workspace tests, docs, bench compilation,
+- Local fmt, clippy, 343 workspace tests, docs, bench compilation,
   `check-docs.sh`, and `cargo deny check licenses bans` passed.
-- GitHub runs `46815766666` and `46815764544` passed the Windows/Linux check
-  jobs, Rust 1.85 MSRV and dependency licenses. Earlier green runs were
-  `46812932916`, `46813064805`, `46672592017`, `46673799158` and `46675039963`.
+- GitHub runs `46841797711` and `46841837319` passed the Windows/Linux check
+  jobs, Rust 1.85 MSRV, dependency licenses and the non-blocking advisories
+  scan. Earlier green runs were `46815766666`, `46815764544`, `46812932916`,
+  `46813064805`, `46672592017`, `46673799158` and `46675039963`.
 - Office acceptance uses deterministic synthetic DOCX/XLSX/PPTX packages under
   the agreed A2 scope. WPS Writer passed the scripted reopen on 2026-12-02;
   Microsoft Word still needs an external machine.
@@ -151,20 +153,21 @@ GitHub Actions 的三次运行均成功，覆盖 Windows check、Ubuntu check、
 - Microsoft Word reopening remains an external acceptance step. WPS Writer was
   verified locally; the host has no installed Word, and `Word.Application` is
   served by WPS Office there.
-- Eight RustSec advisories remain in quick-xml 0.37.5 and zip 2.6.1. The
-  assessment and the two-step upgrade plan are recorded separately.
+- Six RustSec advisories remain, all in zip 2.6.1. The quick-xml 0.41.0
+  upgrade merged through PR #2 (`febcc15`) and cleared its two advisories;
+  zip 9.x needs a 1.85 -> 1.88 MSRV decision before it can move.
 - MSRV checks compile all targets but do not run tests. Benchmark numbers are
   not gated on shared runners.
 - The O/P desktop frontend remains deferred.
 
 ## Branch and refs
 
-- `integration/phase3-gh` is pushed at `052c257`, the head of PR #1.
+- `integration/phase3-gh` is pushed at `d1f92ff`, the head of PR #1.
 - `main` was not merged or pushed. `origin/main` is `6cdd285` and local
   `main` is `a9725fd`, one commit ahead.
-- One main worktree remains and 48 local workflow branches are retained.
-- The quick-xml 0.41.0 upgrade lives on branch `wf-dep-quickxml-041`
-  (`12a62ba`) in a separate worktree and is not part of this PR.
+- One main worktree remains and the workflow branches are retained.
+- The quick-xml 0.41.0 upgrade was merged through PR #2 (`febcc15`); the
+  `wf-dep-quickxml-041` branch stays at `04223dc` for reference.
 ```
 
 ## 相关文档
@@ -180,7 +183,7 @@ GitHub Actions 的三次运行均成功，覆盖 Windows check、Ubuntu check、
 
 ## 本轮审核记录
 
-- 当前环境的 `git ls-remote` 曾因 DNS 暂不可用失败，因此远端实时引用以用户回执和本地跟踪引用共同记录；本轮 `git ls-remote` 恢复，确认 `origin/integration/phase3-gh` 为 `052c257`。
-- 本次最终整理先生成 `bff8e4d`，随后用 `fbf73ed` 校正最终提交引用，再用 `545cdad` 校正文档中的提交号，最后用 `052c257` 修复验收脚本并记录 WPS 重开，四个提交均已推送到集成分支。
-- 本轮 `052c257` 上重跑了代码门禁：337 passed、clippy、fmt 全绿；`scripts/check-docs.sh` 在新增 `.gitattributes` 后可在 Windows 直接执行，21 文件 / 112 链接 / 0 断链。
+- 当前环境的 `git ls-remote` 曾因 DNS 暂不可用失败，因此远端实时引用以用户回执和本地跟踪引用共同记录；本轮确认 `origin/integration/phase3-gh` 为 `d1f92ff`。
+- 本次最终整理先生成 `bff8e4d`，随后用 `fbf73ed` 校正最终提交引用，再用 `545cdad` 校正文档中的提交号，用 `052c257` 修复验收脚本并记录 WPS 重开，用 `be1990c`/`2c4338d`/`99cf33c`/`3dbf310` 校正文档与非阻塞 advisories job，`febcc15` 通过 PR #2 合入 quick-xml 0.41.0，最后 `d1f92ff` 更新合并后的公告数。以上均已推送到集成分支。
+- 本轮在 `d1f92ff` 上重跑了代码门禁：**343 passed**、clippy、fmt 全绿；`scripts/check-docs.sh` 在新增 `.gitattributes` 后可在 Windows 直接执行，22 文件 / 113 链接 / 0 断链（含未跟踪的 `phase1-desktop-release-plan.md` 时为 23 / 114）。
 - 2026-12-02 在本机补做了 Office 重开：WPS 侧脚本化通过，Word 侧因本机未安装 Microsoft Word 而仍待外部机器，详见 [D-office-acceptance.md](D-office-acceptance.md)。

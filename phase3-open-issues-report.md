@@ -1,12 +1,12 @@
 # TiangongWorkingOffice — 待修复问题交接报告
 
-- 报告日期：2026-12-02（P0-2 完成后的更新）
+- 报告日期：2026-12-02（quick-xml 合并后的更新）
 - 仓库：`D:\001_TiangongWorkingOffice`
-- 集成分支 `integration/phase3-gh` @ `40f0890`（PR #1 的 head）
-- quick-xml 升级分支 `wf-dep-quickxml-041` @ `04223dc`（PR #2 的 head，base 为 `integration/phase3-gh`）
+- 集成分支 `integration/phase3-gh` @ `d1f92ff`（PR #1 的 head，本地与 `origin` 一致）
+- quick-xml 升级已通过 PR #2 **合并**到集成分支（`febcc15`，2026-12-02T08:29:57Z）；分支 `wf-dep-quickxml-041` 保留在 `04223dc`
 - `origin/main` = `6cdd285`；本地 `main` = `a9725fd`（1 个提交领先，且已是集成分支祖先，快进合并安全）
 - PR #1：<https://github.com/hoshimiyatenka/TiangongWorkingOffice/pull/1> `integration/phase3-gh` → `main`，`OPEN` / `MERGEABLE` / `CLEAN`
-- PR #2：<https://github.com/hoshimiyatenka/TiangongWorkingOffice/pull/2> `wf-dep-quickxml-041` → `integration/phase3-gh`，`OPEN` / `MERGEABLE` / `CLEAN`
+- PR #2：<https://github.com/hoshimiyatenka/TiangongWorkingOffice/pull/2> `wf-dep-quickxml-041` → `integration/phase3-gh`，**`MERGED`**
 - 本报告列**仍未修复**的问题；已修复项（quick-xml 0.41.0、WPS 验收脚本缺陷、文档与 CI 运行号校正、`check-docs.sh` 的 CRLF、非阻塞 advisories job）在各条内以删除线或状态标记说明。
 
 
@@ -18,15 +18,15 @@
 # 1. Windows 构建必须带垫片，否则链接失败（LLVM-MinGW 缺 libgcc/libgcc_eh）
 $env:RUSTFLAGS='-C link-arg=-LD:/001_TiangongWorkingOffice/target/mingw-shim'
 
-# 2. 基线门禁（在集成分支 052c257→40f0890 上实测全绿）
-cargo test --workspace --locked        # 337 passed, 0 failed
+# 2. 基线门禁（在集成分支 d1f92ff 上实测全绿）
+cargo test --workspace --locked        # 343 passed, 0 failed
 cargo clippy --workspace --all-targets --locked -- -D warnings   # exit 0
 cargo fmt --all -- --check             # exit 0
-# quick-xml 升级分支 wf-dep-quickxml-041 上是 343 passed
+# 337 是 quick-xml 升级前的基线数；343 = 337 + 6 条实体引用回归
 ```
 
-- 依赖锁定版本（`Cargo.lock` @ 052c257）：`quick-xml` **0.37.5**、`zip` **2.6.1**、`roxmltree` 0.21.2、`miniz_oxide` 0.9.1；锁内共 53 个 package。`wf-dep-quickxml-041` 上 `quick-xml` 已是 **0.41.0**。
-- 未安装 `cargo-deny`（`error: no such command: deny`），本地无法跑 advisories。
+- 依赖锁定版本（`Cargo.lock` @ `d1f92ff`）：`quick-xml` **0.41.0**、`zip` **2.6.1**、`roxmltree` 0.21.2、`miniz_oxide` 0.9.1；锁内共 53 个 package。
+- 未安装 `cargo-deny`（`error: no such command: deny`），本地无法跑 advisories；改由 CI 的非阻塞 job 出结果。
 - 未安装 Git for Windows 的 `sh`；只有 `C:\Windows\System32\bash.exe`（WSL）。`scripts/check-docs.sh` 的 CRLF 缺陷已由 `.gitattributes` + LF 化修复，现在 Windows 下直接 `sh scripts/check-docs.sh` 可跑。
 
 ---
@@ -36,20 +36,20 @@ cargo fmt --all -- --check             # exit 0
 ### P0-1 依赖有已知 RUSTSEC 漏洞（`zip` 6 条仍在；监测已接上）
 
 `zip 2.6.1`：`RUSTSEC-2026-0367`、`-0368`、`-0369`、`-0429`、`-0545`、`-0548`（部分涉及 `extract` 到文件系统，本仓库未使用该路径）。
-~~`quick-xml 0.37.5`：`RUSTSEC-2026-0194`、`RUSTSEC-2026-0195`~~ → 已在 `wf-dep-quickxml-041` 分支升到 0.41.0 后消失，CI 实测确认（运行 `46838132028`）。
+~~`quick-xml 0.37.5`：`RUSTSEC-2026-0194`、`RUSTSEC-2026-0195`~~ → 已随 PR #2 合并到集成分支（`febcc15`），0.41.0 下两条均消失，合并后 head 实测确认（运行 `46841837319`）。
 
 证据：
-- `docs/workflows/Q-ci.md:316-325` 记录 `advisories` 为非阻塞 job 及其原因。
+- `docs/workflows/Q-ci.md:131` 与 `:321` 记录 `advisories` 为非阻塞 job 及其原因。
 - `.github/workflows/ci.yml` 现已有 `advisories` job（`check advisories`，步骤级 `continue-on-error: true`）；`licenses` job 仍只跑 `licenses` + `bans`。
-- PR #1 运行 `46836686148` 首次实测：8 条（quick-xml 2 条 + zip 6 条）。
-- PR #2 运行 `46838132028` 实测：6 条，全部 zip。
+- 升级前（`052c257`）运行 `46836686148`：8 条（quick-xml 2 条 + zip 6 条）。
+- 升级后（`febcc15` 与 `d1f92ff`）运行 `46841837319`：6 条，全部 zip。
 
 需要做：`zip` 升级（P0-3）完成后，把 `continue-on-error` 去掉，让它成为必过检查。
 验收：`cargo deny check advisories` 本地 exit 0；`ci.yml` 的 `advisories` job 变必过后 PR 仍绿。
 
-### P0-2 ~~`quick-xml` 0.37.5 → 0.41.0 升级~~（**已修复**，`12a62ba`）
+### P0-2 ~~`quick-xml` 0.37.5 → 0.41.0 升级~~（**已修复并合并**）
 
-**状态：已完成并提交到 `wf-dep-quickxml-041`（`12a62ba`，22 files，+464/−46）。** 门禁：`cargo test --workspace --locked` **343 passed**（337 + 6 条新回归）、clippy `-D warnings`、`fmt --check`、`cargo +1.85.0-x86_64-pc-windows-gnu check --workspace --all-targets --locked` 全绿；MSRV 保持 1.85。
+**状态：`12a62ba` 已完成（22 files，+464/−46），经 PR #2 合并为 `febcc15`，现已在集成分支 `d1f92ff` 上生效。** 门禁：`cargo test --workspace --locked` **343 passed**（337 + 6 条新回归）、clippy `-D warnings`、`fmt --check`、`cargo +1.85.0-x86_64-pc-windows-gnu check --workspace --all-targets --locked` 全绿；MSRV 保持 1.85。
 
 原方案的坑：0.41 起 `&amp;`/`&#65;` 不再并进 `Text` 事件，而是独立的 `Event::GeneralRef`，文本被切成 `[text][ref][text]`；只补一个空 match 分支会**静默丢字符**。实际实现是三个 crate 各加 `decode_ref`：字符引用走 `BytesRef::resolve_char_ref()`，命名引用只接受 `quick_xml::escape::resolve_xml_entity` 的五个预定义实体，其余报 `InvalidXml`；`unescape_value()` 改 `normalized_value(XmlVersion::Implicit1_0)`；`MAX_XML_ATTRIBUTES` 预算与深度上限全部保留。
 
@@ -91,7 +91,7 @@ cargo fmt --all -- --check             # exit 0
 
 注意：`crates/tiangong-docx/src/docx.rs:119` / `fidelity.rs:2432` / `pptx/src/lib.rs:160` / `pptx/src/raw.rs:468` / `pptx/src/xml.rs:280` / `xlsx/src/lib.rs:170` / `xlsx/src/xml.rs:161` 都有 `MAX_XML_ATTRIBUTES = 1024` 的防爆检查；改 `Event` 分支时**不要顺手把这个预算绕过去**，那些检查必须保留。
 
-参考实现：`wf-dep-quickxml-041` 分支的 `12a62ba`（已推送，PR #2）。原 `stash@{1} quickxml-0.41-trial` 已被它取代，可忽略。
+参考实现：`wf-dep-quickxml-041` 分支的 `12a62ba`，已随 PR #2 合入集成分支（`febcc15`）。原 `stash@{1} quickxml-0.41-trial` 已被它取代，可忽略。
 
 验收：`cargo test --workspace --locked` 337 全过；`clippy -D warnings` 与 `fmt --check` 通过；`Cargo.lock` 中 `quick-xml` 为 0.41.x；无新增 RUSTSEC。
 
@@ -113,7 +113,7 @@ cargo fmt --all -- --check             # exit 0
 | `crates/tiangong-xlsx/src/package.rs` | 68:17, 79:23 |
 | `crates/tiangong-xlsx/src/save.rs` | 501:35, 504:24, 505:47, 520:24 |
 
-复现命令（在 `wf-dep-quickxml-041` worktree 上，`zip905-trial` stash 已 apply 但未提交）：
+复现命令（在 worktree `.agents/worktrees/wf-dep-quickxml-041` 上，该 worktree 当前 HEAD 是 `04223dc`；把 `zip905-trial-copy` 或 `zip905-trial` stash apply 后再跑）：
 ```
 $env:RUSTFLAGS='-C link-arg=-LD:/001_TiangongWorkingOffice/target/mingw-shim'
 $env:CARGO_TARGET_DIR='D:/001_TiangongWorkingOffice/target/wt-zip905'
@@ -128,8 +128,7 @@ cargo check --workspace --all-targets --locked
 - 文档中约 30 处 `1.85` 提及：`docs/README.md:12,40,56`、`docs/architecture/compatibility-matrix.md:13,122`、`docs/workflows/Q-ci.md:34,78-79,97-100,109,213-217,245,293,327-330,337`、`docs/workflows/C-editor-perf.md:102`、`docs/workflows/dependency-upgrade-assessment.md:37,39,49,147,172,181`、`docs/workflows/phase3-integration-review.md:47,67,135,143`
 - `deny.toml` 许可清单：zip 9 的 DEFLATE 后端是 zlib-rs（Zlib 许可），并引入 typed-path（nix 等），必须重跑 `cargo deny check licenses bans` 并更新 allow 列表
 
-参考实现：同一 worktree 的 `stash@{0} zip905-trial`（仅含 5 个 `Cargo.toml` 与 `Cargo.lock` 的版本改动，**不含任何源码适配**；上面 38 个位置实测即来自该 stash + `cargo check`）。
-`stash@{1} quickxml-0.41-trial` 已被 `12a62ba` 取代，可以忽略。
+参考实现：worktree `.agents/worktrees/wf-dep-quickxml-041` 的 `stash@{0} zip905-trial-copy` 与 `stash@{1} zip905-trial`（内容相同，仅含 5 个 `Cargo.toml` 与 `Cargo.lock` 的版本改动，**不含任何源码适配**；上面 38 个位置实测即来自该 stash + `cargo check`）。`stash@{2} quickxml-0.41-trial` 已被 `12a62ba` 取代，可以忽略。
 
 建议顺序：quick-xml 已完成 → 现在只剩 zip。目标组合的错误位置不再是「54」，而是 quick-xml 已清零、zip 独立 38 处。
 
@@ -204,8 +203,8 @@ exit 0。`.ps1` 的 CRLF 是刻意保留的，PowerShell 对 LF 也能读，但�
 
 本机无 `cargo-deny`（`cargo install cargo-deny` 未做）。已加非阻塞 `advisories` CI job 替代本地验证：
 
-- PR #1 运行 `46836686148`：8 条（quick-xml 2 + zip 6）。
-- PR #2 运行 `46838132028`：6 条，全部 zip。
+- 升级前（`052c257`）运行 `46836686148`：8 条（quick-xml 2 + zip 6）。
+- 升级后（`febcc15`）运行 `46841837319`：6 条，全部 zip。
 
 仍缺：一个**必过**的本地或 CI 门禁。`cargo install cargo-deny` 之后可本地复现。
 
