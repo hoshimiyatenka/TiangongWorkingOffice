@@ -3,30 +3,30 @@
 - 审核日期：2026-12-02
 - 审核轮次：最终收口复核
 - 审核分支：`integration/phase3-gh`
-- 审核基线：`fbf73ed`
+- 审核基线：`052c257`
 - 审核范围：S1 会话层保存接线、S3 依赖升级评估、性能重测、CI、远端同步、工作树清理与后续验收
 - 审核依据：当前 Git 状态、提交历史、集成索引、性能报告、依赖评估、CI 回执、兼容性矩阵和本轮执行记录
 
 ## 审核结论
 
-本方案已经完成本地集成收口和 GitHub CI 验证，且审查入口已建立。提交 `545cdad` 与本地 `origin/integration/phase3-gh` 跟踪引用一致，PR #1 的 CI 全部通过、`mergeStateStatus=CLEAN`。
+本方案已经完成本地集成收口和 GitHub CI 验证，且审查入口已建立。HEAD `052c257` 与本地 `origin/integration/phase3-gh` 跟踪引用一致，PR #1 的 CI 全部通过、`mergeStateStatus=CLEAN`。
 
-本轮保留两项后续工作。真实 Microsoft Word 重开仍需要外部 Windows 机器（WPS 侧已于 2026-12-02 在本机通过），依赖公告修复需要另开依赖升级工作流。`main` 合并等待 PR 审查决定。
+本轮保留两项后续工作。真实 Microsoft Word 重开仍需要外部 Windows 机器（WPS 侧已于 2026-12-02 在本机脚本化通过），依赖公告修复需要另开依赖升级工作流（quick-xml 0.41.0 已在分支 `wf-dep-quickxml-041` 的 `12a62ba` 完成，zip 9.x 待做）。`main` 合并等待 PR 审查决定。
 
 ## 当前状态
 
 | 项目 | 状态 | 证据 |
 | --- | --- | --- |
 | 集成分支 | `integration/phase3-gh` | 当前工作树分支 |
-| 集成提交 | `545cdad` | 最终校正提交，已推送 |
-| 远端集成分支 | 已推送并同步 | `git ls-remote` 指向 `545cdad6e587c5f1fc7b3d7a3e4fd8cb57f76e93` |
+| 集成提交 | `052c257` | 验收脚本修复与 WPS 重开记录，已推送 |
+| 远端集成分支 | 已推送并同步 | `git ls-remote` 指向 `052c257` |
 | `main` | 本轮未合并、未推送 | 本地 `main` 为 `a9725fd`，`origin/main` 为 `6cdd285`，本地领先 1 个既有提交 |
 | 工作树 | 只有主工作树 | `git worktree list` 返回单项 |
 | 本地分支 | 48 个 | 工作流分支保留用于追溯 |
 | 工作区测试 | 337 passed | 本地门禁已重跑，GitHub Windows/Linux check 也成功 |
 | 文档链接 | 21 个文件、112 条链接、0 断链 | `scripts/check-docs.sh` 等价校验 |
-| 远端 CI | PR #1 两次运行全部通过 | `46812932916`、`46813064805`（Windows/Linux check、MSRV、licenses） |
-| 审核文档 | 已提交并推送 | `545cdad` 校正提交号后推送，`origin/integration/phase3-gh` 一致 |
+| 远端 CI | PR #1 最新两次运行全部通过 | `46815766666`、`46815764544`（Windows/Linux check、MSRV 1.85.0、licenses） |
+| 审核文档 | 已提交并推送 | `052c257` 后本文件继续更新；正文基线已改为 `052c257` |
 | 审查入口 | 已创建 | https://github.com/hoshimiyatenka/TiangongWorkingOffice/pull/1 ，`mergeable=CLEAN` |
 | 真实 Office | WPS 侧通过，Word 待外部 | 2026-12-02 本机 `wps-acceptance.ps1` `checksPassed=true`；本机 `Word.Application` 由 WPS 注册，Microsoft Word 侧仍需外部机器 |
 | 依赖公告 | 已评估，未升级 | 锁文件仍为 `zip 2.6.1` 与 `quick-xml 0.37.5` |
@@ -109,7 +109,7 @@ GitHub Actions 的三次运行均成功，覆盖 Windows check、Ubuntu check、
 
 代码集成收口和 CI 验证的完成条件已经满足。最终审核文档已经整理完成并推送到集成分支，审查入口已建立。
 
-- 集成分支提交与远端引用一致为 `545cdad`，PR #1 的 CI 全部通过
+- 集成分支提交与远端引用一致为 `052c257`，PR #1 的 CI 全部通过
 - 代码和 CI 修复均有提交与验证记录，最终审核文档已经推送
 - 本地门禁通过，PR #1 的两次 GitHub 运行通过
 - `docs/README.md`、Q 报告和兼容性矩阵已同步
@@ -139,9 +139,9 @@ GitHub Actions 的三次运行均成功，覆盖 Windows check、Ubuntu check、
 
 - Local fmt, clippy, 337 workspace tests, docs, bench compilation,
   `check-docs.sh`, and `cargo deny check licenses bans` passed.
-- GitHub runs `46812932916` and `46813064805` passed the Windows/Linux check
+- GitHub runs `46815766666` and `46815764544` passed the Windows/Linux check
   jobs, Rust 1.85 MSRV and dependency licenses. Earlier green runs were
-  `46672592017`, `46673799158` and `46675039963`.
+  `46812932916`, `46813064805`, `46672592017`, `46673799158` and `46675039963`.
 - Office acceptance uses deterministic synthetic DOCX/XLSX/PPTX packages under
   the agreed A2 scope. WPS Writer passed the scripted reopen on 2026-12-02;
   Microsoft Word still needs an external machine.
@@ -159,10 +159,12 @@ GitHub Actions 的三次运行均成功，覆盖 Windows check、Ubuntu check、
 
 ## Branch and refs
 
-- `integration/phase3-gh` is pushed at `545cdad`, the head of PR #1.
+- `integration/phase3-gh` is pushed at `052c257`, the head of PR #1.
 - `main` was not merged or pushed. `origin/main` is `6cdd285` and local
   `main` is `a9725fd`, one commit ahead.
 - One main worktree remains and 48 local workflow branches are retained.
+- The quick-xml 0.41.0 upgrade lives on branch `wf-dep-quickxml-041`
+  (`12a62ba`) in a separate worktree and is not part of this PR.
 ```
 
 ## 相关文档
@@ -178,7 +180,7 @@ GitHub Actions 的三次运行均成功，覆盖 Windows check、Ubuntu check、
 
 ## 本轮审核记录
 
-- 当前环境的 `git ls-remote` 曾因 DNS 暂不可用失败，因此远端实时引用以用户回执和本地跟踪引用共同记录；本轮 `git ls-remote` 恢复，确认 `origin/integration/phase3-gh` 为 `545cdad`。
-- 本次最终整理先生成 `bff8e4d`，随后用 `fbf73ed` 校正最终提交引用，再用 `545cdad` 校正文档中的提交号，三个提交均已推送到集成分支。
-- 本轮没有重新运行代码门禁，文中验证结果来自用户提供的落地回执和已入库 CI 文档；PR #1 新建的两次 GitHub 运行已全部通过。
+- 当前环境的 `git ls-remote` 曾因 DNS 暂不可用失败，因此远端实时引用以用户回执和本地跟踪引用共同记录；本轮 `git ls-remote` 恢复，确认 `origin/integration/phase3-gh` 为 `052c257`。
+- 本次最终整理先生成 `bff8e4d`，随后用 `fbf73ed` 校正最终提交引用，再用 `545cdad` 校正文档中的提交号，最后用 `052c257` 修复验收脚本并记录 WPS 重开，四个提交均已推送到集成分支。
+- 本轮 `052c257` 上重跑了代码门禁：337 passed、clippy、fmt 全绿；`scripts/check-docs.sh` 在新增 `.gitattributes` 后可在 Windows 直接执行，21 文件 / 112 链接 / 0 断链。
 - 2026-12-02 在本机补做了 Office 重开：WPS 侧脚本化通过，Word 侧因本机未安装 Microsoft Word 而仍待外部机器，详见 [D-office-acceptance.md](D-office-acceptance.md)。

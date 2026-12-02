@@ -10,9 +10,9 @@ revision, and no reusable check that the saved main document is strict XML while
 every other package part is byte-identical. Manual Word/WPS acceptance also
 depended on ad-hoc paths.
 
-This host cannot provide the final desktop evidence. Real Microsoft Word and WPS
-Writer reopen is still **PENDING on another machine**; see
-[Known limitations](#known-limitations).
+This host can run the WPS Writer side only. Real Microsoft Word reopen is still
+**PENDING on another machine**; the 2026-12-02 local rerun is recorded at the
+end of this file.
 
 ## Approach
 
@@ -82,8 +82,9 @@ back to Word.
   Office application touches the file. Opening and re-saving in Word or WPS will
   rewrite the package; do not expect the Office-resaved copy to be byte-identical
   to the fidelity output.
-- Actual Word and WPS rendering, repair prompts and field/revision display are
-  **not verified on this host** and remain pending external reopen.
+- Word rendering, repair prompts and cross-application reopen are **not verified
+  on this host**; WPS Writer reopen was verified on 2026-12-02 (see the rerun
+  section at the end of this file).
 - The malformed sample is a negative fixture only. Never use it for Office
   acceptance.
 
@@ -104,8 +105,10 @@ Result: formatting and Clippy clean; `cargo test --workspace` passed 42 tests
 
 Both PowerShell scripts were checked with the PowerShell language parser
 (`System.Management.Automation.Language.Parser`); they contain no syntax errors
-and keep their UTF-8 BOM. They were not executed here because COM automation on
-this host returns the documented `0xFFF40005` open failure.
+and keep their UTF-8 BOM. The 2026-12-02 rerun at the end of this file is the
+first successful execution of both scripts on this host; before it, the
+`0xFFF40005` note described a script defect that also masked the absence of a
+real Microsoft Word.
 
 The Office samples can be exported for manual use without changing the test:
 
@@ -129,9 +132,12 @@ performance comparison applies.
 
 ## Known limitations
 
-> This machine cannot automate Word or WPS: opening even the original
-> Word-generated .docx fails with `COMException 0xFFF40005` (文档打开失败), so
-> real Office reopen is PENDING on another machine.
+> This machine has no Microsoft Word installed, and `Word.Application` is claimed
+> by WPS, so `scripts/office/word-acceptance.ps1` cannot produce Word evidence
+> here: its `progId`/`applicationPath` point at WPS. The earlier
+> `COMException 0xFFF40005` note was a script defect plus the missing Word
+> implementation, not an Office rejection of a valid document. Microsoft Word
+> reopen is still **PENDING on another machine**.
 
 The internal evidence above proves package structure, XML well-formedness,
 re-import and part preservation, but it does not prove that Word or WPS accepts
@@ -217,8 +223,10 @@ Other limitations:
   if needed), and the tracked insertion is visible with **All Markup** enabled.
 - The script reports `checksPassed: true`, tables/inline shapes/fields/revisions
   at least 1, and a non-empty output SHA-256.
-- Record the application name/version and the exact JSON for both applications;
-  mark the result as pending until this has been done on a working Office host.
+- Record the application name/version and the exact JSON for each application.
+  WPS Writer is already recorded below; Microsoft Word is still pending, so mark
+  that half of the result as pending until it has been done on a host with real
+  Word.
 
 ## Affected files
 
