@@ -23,7 +23,7 @@
 | `main` | 本轮未合并、未推送 | 本地 `main` 为 `a9725fd`，`origin/main` 为 `6cdd285`，本地领先 1 个既有提交 |
 | 工作树 | 只有主工作树 | `git worktree list` 返回单项 |
 | 本地分支 | 48 个 | 工作流分支保留用于追溯 |
-| 工作区测试 | 337 passed | 本地门禁已重跑，GitHub Windows/Linux check 也成功 |
+| 工作区测试 | 343 passed | 本地门禁已重跑（337 + 6 条实体引用回归），GitHub Windows/Linux check 也成功 |
 | 文档链接 | 22 个文件、113 条链接、0 断链（未计未跟踪的 `phase1-desktop-release-plan.md`；含它时 23/114） | `scripts/check-docs.sh`（Windows 下直接执行） |
 | 远端 CI | PR #1 最新运行全部通过 | `46841837319`（check ×2、MSRV 1.85.0 ×2、advisories 非阻塞 ×2、licenses ×2） |
 | 审核文档 | 已提交并推送 | `052c257` 之后又经 `be1990c`/`d1f92ff` 更新，基线已改为 `d1f92ff` |
@@ -55,15 +55,15 @@
 1. `8069b4a` 修复 Linux clippy 的 `unused import: std::process::Command`。该导入只服务于 Windows 峰值内存读取路径，已改为函数内全限定路径。
 2. `7f50027` 为 CLI 和 session 的内部路径依赖补充 `version = "0.1.0"`，解决 `cargo-deny` 将 path-only 依赖视为隐式通配版本的问题。`Cargo.lock` 未变。
 
-本地门禁已经通过以下检查。
+本地门禁已经通过以下检查（在 `d1f92ff` 上重跑，测试数含 quick-xml 升级新增的 6 条回归）。
 
 - `cargo fmt --all -- --check`
 - `cargo clippy --workspace --all-targets -- -D warnings`
-- `cargo test --workspace`，337 passed
+- `cargo test --workspace`，343 passed
 - `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps`
 - `cargo bench --workspace --no-run`
-- `sh scripts/check-docs.sh`，21 个文件、110 条链接、0 断链
-- `cargo deny check licenses bans`，bans 和 licenses 通过
+- `sh scripts/check-docs.sh`，22 个文件、113 条链接、0 断链（未计未跟踪的 `phase1-desktop-release-plan.md`）
+- `cargo deny check licenses bans`，bans 和 licenses 通过；`advisories` 由 CI 非阻塞 job 出结果
 
 GitHub Actions 的三次运行均成功，覆盖 Windows check、Ubuntu check、Rust 1.85.0 MSRV 和 dependency licenses 四个 job。Q 报告和兼容性矩阵已经记录失败原因、修复提交和绿色运行结果。
 

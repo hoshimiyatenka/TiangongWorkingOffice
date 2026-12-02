@@ -2,7 +2,7 @@
 
 - 报告日期：2026-12-02（quick-xml 合并后的更新）
 - 仓库：`D:\001_TiangongWorkingOffice`
-- 集成分支 `integration/phase3-gh` @ `d1f92ff`（PR #1 的 head，本地与 `origin` 一致）
+- 集成分支 `integration/phase3-gh`：**至少包含** `febcc15`（PR #2 合并点）与 `d1f92ff`（合并后公告数校正）；实时 head 以 `origin/integration/phase3-gh` 为准
 - quick-xml 升级已通过 PR #2 **合并**到集成分支（`febcc15`，2026-12-02T08:29:57Z）；分支 `wf-dep-quickxml-041` 保留在 `04223dc`
 - `origin/main` = `6cdd285`；本地 `main` = `a9725fd`（1 个提交领先，且已是集成分支祖先，快进合并安全）
 - PR #1：<https://github.com/hoshimiyatenka/TiangongWorkingOffice/pull/1> `integration/phase3-gh` → `main`，`OPEN` / `MERGEABLE` / `CLEAN`

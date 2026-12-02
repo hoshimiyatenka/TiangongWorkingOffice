@@ -41,18 +41,20 @@
 | R | 安全与鲁棒性：容器预算、XML 深度/属性、路径穿越、恶意压缩包、损坏包恢复 | `done` | `cc1df5e`；[R-security.md](workflows/R-security.md) |
 | S | 文档和提交规范（本文档） | `done` | `fb015ea`；[S-docs-conventions.md](workflows/S-docs-conventions.md)、[docs/README.md](README.md)、[compatibility-matrix.md](architecture/compatibility-matrix.md)、[scripts/check-docs.sh](../scripts/check-docs.sh) |
 | T | quick-xml 0.41.0 升级（不清 `zip`、不抬 MSRV） | `done` | [T-quickxml-041.md](workflows/T-quickxml-041.md) |
+| U | 第一阶段桌面基础可用版发布计划 | `pending`：计划已写，桌面实现未启动 | [phase1-desktop-release-plan.md](workflows/phase1-desktop-release-plan.md) |
 
 说明：
 
 - A–F 是 DOCX 核心的连续批次，本基线只留下部分单独的 B/C/D 报告与 E 的架构文档；A 与 F 的原始任务书不在仓库内，故不逐项断言。
 - G 的 11–12 项（修订、字段与目录）是**有意不支持**：接受/拒绝修订需要修订栈与结果重排，更新字段/目录需要重算并替换结果 run，都会改变 run 结构，与“段落身份 + 文本槽保真写回”模型不兼容，理由见 [docx-editable-scope.md §4](architecture/docx-editable-scope.md)。
 - O/P 没有代码或文档，不能由前端规划的存在推断为已完成；其任务定义未记录在仓库内。J/L 的结构编辑边界（XLSX 公式引用不随行列平移、PPTX 图表/动画只读等）见各自报告，不在此重复。
-- 当前集成基线的工作区测试：`cargo test --workspace` 为 **337 passed**（docx/xlsx/pptx/session/cli 合计），由本轮索引更新前实际重跑确认，详见各工作流报告与提交 `Validation:` 行。
+- 当前集成基线的工作区测试：`cargo test --workspace` 为 **343 passed**（337 为 quick-xml 升级前基线，343 含新增的 6 条实体引用回归），由本轮实际重跑确认，详见各工作流报告与提交 `Validation:` 行。
 
 ### 集成交付证据（第二轮审核后）
 
 - **S1 会话保存接线**：`82a55b2`。`Session` 覆盖 DOCX/XLSX/PPTX 的保存、另存与恢复；CLI `export` 三格式、`validate` 三格式内存往返。
-- **S3 依赖升级评估**：`301070f`（文档）。结论是 quick-xml 0.41 约 15 处适配、MSRV 1.79；zip 9.0.5 约 39 处适配、MSRV 需 1.88；锁文件未升级。
+- **S3 依赖升级评估**：`301070f`（文档）。原测绘：quick-xml 0.41 约 15 处适配、MSRV 1.79；zip 9.0.5 约 39 处错误、MSRV 需 1.88。**quick-xml 已实际升到 0.41.0**（`12a62ba`，PR #2 合并为 `febcc15`，见 [T-quickxml-041.md](workflows/T-quickxml-041.md)）；zip 实测为 38 个唯一位置，仍待 MSRV 决定。
+- **依赖公告**：CI 有非阻塞 `advisories` job；合并 quick-xml 后实测剩 **6 条，全部属于 `zip` 2.6.1**（运行 `46841837319`）。
 - **性能复测**：`9e2e975` 在 [C-editor-perf-remeasured.md](workflows/C-editor-perf-remeasured.md) 追加 G/J/L 与会话接线后的复测。
 - **MSRV CI**：`af36c34` 引入 Rust 1.85.0 的 `msrv` job；GitHub runner 运行 46672592017 已通过。
 - **CI 远端结果**：提交 `7f50027` 的 Windows/Linux `check`、`msrv` 与 `dependency licenses` 四个 job 全部通过。此前 `9e2e975`/`cf4c9b6` 因 Linux 上的未使用导入失败（`8069b4a` 修复），`8069b4a` 因内部路径依赖未声明版本触发 cargo-deny wildcard 失败（`7f50027` 修复）。细节见 [Q-ci.md](workflows/Q-ci.md#github-runner-results)。
@@ -64,7 +66,7 @@
 1. **工作流报告**：`docs/workflows/*.md` 的 `Tests`/`Verified`/`Validation` 小节记录该批次的命令与结果；`Benchmarks` 记录性能数据（没有测量时明确写 `n/a` 或“未测”）。
 2. **提交记录**：每个实现提交正文末尾有 `Validation:` 行，记录实际执行的 `cargo fmt`/`clippy`/`test`/`doc` 及结果。例如 `358a804` 的 `Validation:` 记录工作区 238 passed；`ea4ed9e` 记录 182 passed（163 + 19）。可用 `git log --grep='^Validation:'` 检索。
 3. **可重复检查**：
-   - Markdown 相对链接：`sh scripts/check-docs.sh`（当前 21 个文件、112 条链接、0 断链）
+   - Markdown 相对链接：`sh scripts/check-docs.sh`（当前 22 个文件、113 条链接、0 断链；含未跟踪的 `phase1-desktop-release-plan.md` 时为 23 / 114）
    - 代码门禁（Windows 需先 `export RUSTFLAGS='-C link-arg=-LD:/001_TiangongWorkingOffice/target/mingw-shim'`）：
      `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps`
    - CI 定义：`.github/workflows/ci.yml`（Windows + Linux；本地 MinGW 垫片不属于 CI）。
