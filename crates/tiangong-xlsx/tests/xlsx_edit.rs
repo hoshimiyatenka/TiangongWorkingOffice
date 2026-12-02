@@ -25,7 +25,8 @@ use support::{
     WORKSHEET_RELATIONSHIP, relationships, workbook, worksheet, zip_parts,
 };
 use tiangong_xlsx::{
-    CellAddress, CellInput, CellRange, CellValue, EditableWorkbook, XlsxError, import_xlsx,
+    CellAddress, CellInput, CellRange, CellValue, EditableWorkbook, FormulaCache, XlsxError,
+    import_xlsx,
 };
 use zip::ZipArchive;
 
@@ -283,6 +284,113 @@ fn editing_a_shared_string_cell_writes_an_inline_string_and_keeps_the_table() {
         Some(CellValue::InlineString("edited & <text>".to_owned()))
     );
     assert_eq!(cell_style(&saved, "Data", "A1"), Some(1));
+}
+
+#[test]
+fn formula_with_an_engine_cache_writes_the_value_beside_the_text() {
+    let mut book = editor();
+    {
+        let mut sheet = book.sheet_mut("Data").expect("the sheet opens");
+        sheet
+            .set_formula_with_cache(
+                CellAddress::parse("B5").expect("the address parses"),
+                "=B2*2",
+                Some(FormulaCache::Number(20.0)),
+            )
+            .expect("the cached formula is written");
+        sheet
+            .set_formula_with_cache(
+                CellAddress::parse("B6").expect("the address parses"),
+                "=C2&\"x\"",
+                Some(FormulaCache::Text("tail".to_owned())),
+            )
+            .expect("a cached text result is written");
+        sheet
+            .set_formula_with_cache(
+                CellAddress::parse("B7").expect("the address parses"),
+                "=1/0",
+                Some(FormulaCache::Error("#DIV/0!".to_owned())),
+            )
+            .expect("a cached error is written");
+        sheet
+            .set_formula_with_cache(
+                CellAddress::parse("B8").expect("the address parses"),
+                "=TRUE()",
+                Some(FormulaCache::Boolean(true)),
+            )
+            .expect("a cached boolean is written");
+        sheet
+            .set_formula_with_cache(
+                CellAddress::parse("B9").expect("the address parses"),
+                "=SUM(B2:B4)",
+                None,
+            )
+            .expect("an uncached formula is written");
+    }
+    let saved = save(&book);
+    let sheet = part_text(&saved, SHEET1);
+    assert!(
+        sheet.contains(r#"<c r="B5"><f>B2*2</f><v>20</v></c>"#),
+        "a numeric cache is written beside the formula: {sheet}"
+    );
+    assert!(
+        sheet.contains(r#"<c r="B6" t="str"><f>C2&amp;"x"</f><v>tail</v></c>"#),
+        "a text cache uses t=\"str\": {sheet}"
+    );
+    assert!(
+        sheet.contains(r#"<c r="B7" t="e"><f>1/0</f><v>#DIV/0!</v></c>"#),
+        "an error cache uses t=\"e\": {sheet}"
+    );
+    assert!(
+        sheet.contains(r#"<c r="B8" t="b"><f>TRUE()</f><v>1</v></c>"#),
+        "a boolean cache uses t=\"b\": {sheet}"
+    );
+    assert!(
+        sheet.contains(r#"<c r="B9"><f>SUM(B2:B4)</f></c>"#),
+        "no cache is written when the engine produced none: {sheet}"
+    );
+    assert_eq!(
+        cell_value(&saved, "Data", "B5"),
+        Some(CellValue::Number {
+            value: 20.0,
+            raw: "20".to_owned()
+        })
+    );
+    assert_eq!(
+        cell_value(&saved, "Data", "B6"),
+        Some(CellValue::FormulaString("tail".to_owned()))
+    );
+    assert_eq!(cell_value(&saved, "Data", "B9"), Some(CellValue::Empty));
+}
+
+#[test]
+fn a_cache_the_editor_rejects_leaves_no_half_written_cell() {
+    let mut book = editor();
+    let mut sheet = book.sheet_mut("Data").expect("the sheet opens");
+    let error = sheet
+        .set_formula_with_cache(
+            CellAddress::parse("B5").expect("the address parses"),
+            "=1/0",
+            Some(FormulaCache::Number(f64::NAN)),
+        )
+        .expect_err("a NaN result is rejected");
+    assert!(matches!(error, XlsxError::InvalidCellInput { .. }));
+    let empty = sheet
+        .set_formula_with_cache(
+            CellAddress::parse("B5").expect("the address parses"),
+            "=1/0",
+            Some(FormulaCache::Error(String::new())),
+        )
+        .expect_err("an empty error result is rejected");
+    assert!(matches!(empty, XlsxError::InvalidCellInput { .. }));
+    // The rejected writes never touched the sheet, so the fixture's original
+    // formula cell is saved unchanged.
+    let saved = save(&book);
+    let sheet = part_text(&saved, SHEET1);
+    assert!(
+        !sheet.contains(r#"r="B5""#),
+        "a rejected cache write leaves no cell behind: {sheet}"
+    );
 }
 
 #[test]

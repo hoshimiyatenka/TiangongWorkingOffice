@@ -119,7 +119,8 @@ mod xml;
 
 pub use address::{CellAddress, CellRange, MAX_COLUMN_INDEX, MAX_ROW_INDEX};
 pub use edit::{
-    CellInput, EditableWorkbook, EditableWorksheet, MAX_SHEET_NAME_CHARACTERS, validate_sheet_name,
+    CellInput, EditableWorkbook, EditableWorksheet, FormulaCache, MAX_SHEET_NAME_CHARACTERS,
+    validate_sheet_name,
 };
 pub use error::{XlsxError, XlsxWarning};
 pub use import::{ImportedXlsx, import_xlsx, import_xlsx_file};

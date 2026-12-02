@@ -36,7 +36,7 @@ ZIP/MSRV/CI 已完成；**当前不能宣布完整 P0 通过**。判定为**条�
 
 ### 2.2 XLSX 公式
 
-**函数范围**：从已验证的 39 个函数中冻结 **20–30 个**首发函数，不承诺全部 39 个。冻结名单在 A3 contract tests 落地时确定，未列入的函数一律视为"未支持"。
+**函数范围**：从已验证的 39 个函数中冻结 **28 个**首发函数（`tiangong-formula::SUPPORTED_FUNCTIONS`），不承诺全部 39 个。名单由 contract test 锁定在 20–30 区间且必须全是 spike 已验证项；未列入的 11 个（`ROUNDUP`/`ROUNDDOWN`/`SIGN`/`CONCATENATE`/`VLOOKUP`/`INDEX`/`MATCH`/`TEXT`/`VALUE`/`SUMIFS`/`AVERAGEIF`）一律视为"未支持"。
 
 **三种结果状态**（必须显式建模，不得只存一个值）：
 - **已计算**：引擎成功求值 → 写入新的缓存 `<v>`。
@@ -48,7 +48,7 @@ ZIP/MSRV/CI 已完成；**当前不能宣布完整 P0 通过**。判定为**条�
 - IronCalc 的循环引用返回 `#CIRC!`，与 Excel 行为不同（Excel 显示 0 并弹循环警告）。因此 `#CIRC!` 必须映射为"未计算"，不能当作可写入缓存的错误值。
 - 编辑依赖单元格后，受影响公式必须重算或标记未计算，不能沿用旧缓存。
 
-证据见 [phase1-p0-spikes.md](phase1-p0-spikes.md) 的 A3 小节（39 函数实测、循环引用实测、跨表引用实测）。
+**实现状态**：三态缓存写回已落地在 `crates/tiangong-formula`，入口 `recalculate(&mut EditableWorkbook)`；`#CIRC!` 走"未计算"路径；引擎公式文本不采纳。证据见 [phase1-p0-spikes.md](phase1-p0-spikes.md) 的 A3 小节（39 函数实测、循环引用实测、跨表引用实测）与 [W-a3-formula-adapter.md](W-a3-formula-adapter.md)。
 
 ### 2.3 IronCalc 许可
 
@@ -60,7 +60,7 @@ ZIP/MSRV/CI 已完成；**当前不能宣布完整 P0 通过**。判定为**条�
 - 其余表达式全部落在现有 allowlist 覆盖范围内：`MIT OR Apache-2.0`(67)、`MIT`(13)、`Apache-2.0 OR MIT`(6)、`Unlicense OR MIT`/`Unlicense/MIT`(4)、`Apache-2.0`(2)、`AGPL-3.0-only`(2，本项目自身)、`0BSD OR MIT OR Apache-2.0`(1)、`Zlib OR Apache-2.0 OR MIT`(1)、`MIT OR Zlib OR Apache-2.0`(1)、`CC0-1.0 OR MIT-0 OR Apache-2.0`(1)、`MIT OR Apache-2.0 OR LGPL-2.1-or-later`(1，`r-efi`，仅 UEFI target)、`(MIT OR Apache-2.0) AND Unicode-3.0`(1)、`Zlib`(1)。**无 MPL-2.0、无 BSD、无新增传染面。**
 - 直接验证：`cargo deny check licenses` 在 IronCalc 图上返回 `licenses ok`，只有两条无害的 `warning[license-not-encountered]`（`deny.toml:32`/`33` 的 allowlist 条目当前图未用到）。
 - 前置依赖已满足：`ironcalc 0.9.1` 要求 `quick-xml ^0.42`，工作区已升到 0.42.0（见 [T2-quickxml-042.md](T2-quickxml-042.md)）；否则进程里会同时存在 0.41 与 0.42 两个 XML 栈。
-- 仍待办（不阻塞 Shell）：release 构建体积/时间未测、20–30 函数名单未冻结、三态缓存写回未实现。
+- 已全部落地：函数名单冻结 28 个（见 [W-a3-formula-adapter.md](W-a3-formula-adapter.md)），三态缓存写回实现完成。仍待办（不阻塞 Shell）：release 构建体积/时间未测、WPS 重开交叉验证未做。
 
 证据：`.agents/probe-a3-integration` 的 `cargo metadata` 逐包判定与 `cargo deny check licenses` 输出。
 
@@ -84,7 +84,7 @@ ZIP/MSRV/CI 已完成；**当前不能宣布完整 P0 通过**。判定为**条�
 | --- | --- | --- | --- | --- |
 | A1 桌面壳 | A1 | 技术可行 | 709 crate 构建成功；8 条 `TextBuffer` 单测通过；窗口 700×420 截图中文正常；gpui `EntityInputHandler` 8 方法契约已核对 | 真实微软拼音/搜狗候选窗、焦点往返、剪贴板、DPI 100/150/200 人工验收；`bounds_for_range` 接 `ShapedLine` |
 | A2 DOCX 写回 | A2 | 范围未定 | RFC 边界复核；`UnsupportedFidelityEdit` 路径已确认 | 写回编辑集冻结；拆分/合并持久化设计与 WPS/Word 往返 |
-| A3 XLSX 公式 | A3 | 语义可行 | 39 函数全部通过；四则/引用/范围/错误值/循环/跨表实测；依赖 90 crate | 许可审查（BSL-1.0 及传递依赖）；20–30 函数名单冻结；三态缓存写回；接 `tiangong-xlsx` |
+| A3 XLSX 公式 | A3 | 已接线 | 39 函数验证；许可审查完成（`deny.toml` 无需改动）；28 函数冻结并由 contract test 锁定；三态缓存写回已实现（`tiangong-formula`，354 测试全绿） | WPS 重开交叉验证；增量重算；结构编辑后的引用翻译 |
 | A4 PPTX 画布 | A4 | 未开始 | `PptxEditor` 形状 API 已梳理；占位符无几何限制已实测 | EMU→逻辑像素→屏幕像素映射；静态画布；命中测试；只读对象行为 |
 | A5 Office 样本 | A5 | 三格式 WPS 闭环通过 | WPS 自产 xlsx/pptx + DOCX 往返；三向闭环全 `[ok]`；WPS COM 重开全 `ok` | 每格式 3 个（P1）/10 个（P3）样本；微软 Office 样本；图表/SmartArt/样式/批注覆盖 |
 | A6 打包 | A6 | CLI 闭环 | Inno Setup 6.7.3 编译通过；静默安装/运行/卸载 exit 0 | GUI 产物 Inno Setup 脚本；干净 Win11 VM；签名策略；升级/回滚 |

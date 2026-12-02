@@ -1,0 +1,27 @@
+[package]
+name = "tiangong-formula"
+description = "Offline XLSX formula evaluation for Tiangong Office"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+# MIT OR Apache-2.0; evaluates the formulas this crate exposes.
+ironcalc = { version = "0.9.1", default-features = false }
+tiangong-xlsx = { version = "0.1.0", path = "../tiangong-xlsx" }
+
+[dev-dependencies]
+# MIT OR Apache-2.0; temporary directories for the file-level tests.
+tempfile = "3.20.0"
+# MIT OR Apache-2.0; compares the part hashes of a save.
+sha2 = "0.10.9"
+# MIT; parses the saved parts as a structure, not as text.
+roxmltree = "0.21.2"
+# MIT OR Apache-2.0; the tests build their fixture package directly.
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+
+[lints.rust]
+unsafe_code = "forbid"

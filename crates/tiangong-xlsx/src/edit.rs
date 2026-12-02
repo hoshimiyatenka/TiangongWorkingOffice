@@ -80,6 +80,60 @@ pub enum CellInput {
     Blank,
 }
 
+/// A formula result the editor may write as the cached `<v>` of a formula cell.
+///
+/// A formula cell normally stores its text only, so a reader recalculates it.
+/// When an engine has already evaluated the cell, the result can be stored
+/// instead, which is what a spreadsheet application itself does. Only
+/// [`EditableWorksheet::set_formula_with_cache`] accepts this, and it never
+/// writes a value the engine did not produce: a cell the engine could not
+/// compute keeps an empty cache and is therefore visibly "not calculated".
+#[derive(Debug, Clone, PartialEq)]
+pub enum FormulaCache {
+    /// A finite number, written as `<v>` with no `t` attribute.
+    Number(f64),
+    /// A string result, written as `t="str"` with `<v>`.
+    Text(String),
+    /// A boolean result, written as `t="b"` with `1` or `0`.
+    Boolean(bool),
+    /// An error result such as `#DIV/0!`, written as `t="e"` with `<v>`.
+    Error(String),
+}
+
+impl FormulaCache {
+    /// Turns the cached result into the cell value written beside `<f>`.
+    fn into_value(self, part: &str) -> Result<CellValue, XlsxError> {
+        match self {
+            Self::Number(value) => {
+                if !value.is_finite() {
+                    return Err(XlsxError::InvalidCellInput {
+                        reason: format!("{value} is not a finite formula result"),
+                    });
+                }
+                let raw = format_number(value);
+                Ok(CellValue::Number { value, raw })
+            }
+            // `t="str"` is the attribute a spreadsheet writes for a formula
+            // whose result is text, so it must not be replaced by a shared
+            // string index.
+            Self::Text(text) => {
+                check_text(&text, part, "a formula result")?;
+                Ok(CellValue::FormulaString(text))
+            }
+            Self::Boolean(value) => Ok(CellValue::Boolean(value)),
+            Self::Error(text) => {
+                if text.is_empty() {
+                    return Err(XlsxError::InvalidCellInput {
+                        reason: "an error formula result cannot be empty".to_owned(),
+                    });
+                }
+                check_text(&text, part, "a formula error result")?;
+                Ok(CellValue::Error(text))
+            }
+        }
+    }
+}
+
 impl CellInput {
     /// Validates and normalizes the input for `part`.
     fn prepare(self, part: &str) -> Result<PreparedInput, XlsxError> {
@@ -659,6 +713,35 @@ impl EditableWorksheet<'_> {
         self.set_cell(address, CellInput::Formula(text.to_owned()))
     }
 
+    /// Sets a formula and the result an engine already computed for it.
+    ///
+    /// This is the only way a formula cell receives a cached `<v>`. Passing
+    /// `None` for the cache is the same as [`Self::set_formula`]: the cell then
+    /// stores the formula text alone and the next reader recalculates it.
+    ///
+    /// The cache is never invented. A caller that could not evaluate the
+    /// formula passes `None` rather than a guessed value, which keeps the cell
+    /// visibly "not calculated" instead of silently wrong.
+    pub fn set_formula_with_cache(
+        &mut self,
+        address: CellAddress,
+        text: &str,
+        cache: Option<FormulaCache>,
+    ) -> Result<(), XlsxError> {
+        let part = self.worksheet.part_name();
+        let prepared = CellInput::Formula(text.to_owned()).prepare(part)?;
+        let PreparedInput::Formula(text) = prepared else {
+            unreachable!("a formula input always prepares as a formula");
+        };
+        let value = match cache {
+            None => CellValue::Empty,
+            Some(cache) => cache.into_value(part)?,
+        };
+        self.check_target(address)?;
+        self.apply_formula_with_value(address, &text, value);
+        Ok(())
+    }
+
     /// Removes a formula while keeping the cell's cached value as a literal.
     pub fn clear_formula(&mut self, address: CellAddress) -> Result<(), XlsxError> {
         self.check_target(address)?;
@@ -812,12 +895,19 @@ impl EditableWorksheet<'_> {
     }
 
     fn apply_formula(&mut self, address: CellAddress, text: &str) {
+        self.apply_formula_with_value(address, text, CellValue::Empty);
+    }
+
+    /// Writes a formula cell together with the value cached beside it.
+    ///
+    /// `value` is [`CellValue::Empty`] for the usual "recalculate me" cell and
+    /// a real value only when an engine supplied one.
+    fn apply_formula_with_value(&mut self, address: CellAddress, text: &str, value: CellValue) {
         let style = self.worksheet.cell_at(address).and_then(Cell::style_index);
         let formula = Formula::new(text.to_owned(), FormulaKind::Normal, None, None);
-        self.worksheet.cell_map_mut().insert(
-            address,
-            Cell::new(address, CellValue::Empty, Some(formula), style),
-        );
+        self.worksheet
+            .cell_map_mut()
+            .insert(address, Cell::new(address, value, Some(formula), style));
         self.mark(address);
     }
 
