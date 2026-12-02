@@ -52,11 +52,17 @@ ZIP/MSRV/CI 已完成；**当前不能宣布完整 P0 通过**。判定为**条�
 
 ### 2.3 IronCalc 许可
 
-**当前状态：未决，不阻塞 Shell 开发。**
+**当前状态：已审查完成，`deny.toml` 无需改动，公式功能可以接线。**
 
-- `ironcalc 0.9.1` 是 `MIT OR Apache-2.0`，但依赖图（90 crate）新增 `BSL-1.0`（`ryu`）等许可，`deny.toml` 目前只允许 MIT/Apache-2.0/Apache-2.0 WITH LLVM-exception/Unicode-3.0/Zlib/Unlicense/0BSD。
-- **不能只把 `BSL-1.0` 加进 `deny.toml` 就视为完成**：必须确认项目分发方式（AGPL-3.0-only）与 Alpha 发布策略允许使用 BSL-1.0 依赖，并记录传递依赖的完整许可清单。
-- 许可未决期间，公式功能保持**只读/未计算**：可以显示公式原文与"未计算"，不得引导用户依赖计算结果。
+早先的判断是"依赖图新增 `BSL-1.0`（`ryu`），需要把它加进 allowlist"。逐包复核后这条不成立，也没有按"只加白名单就算完成"处理：
+
+- IronCalc 图（`tiangong-xlsx` + `ironcalc 0.9.1`）共 **102 个 package**。唯一带 BSL-1.0 的是 `ryu 1.0.23`，其声明是 **`Apache-2.0 OR BSL-1.0`** 双许可——选 Apache-2.0 分支即可，与项目 `AGPL-3.0-only` 的分发方式兼容。把 `BSL-1.0` 加进 allowlist 反而**扩大**许可面，属于要避免的做法。
+- 其余表达式全部落在现有 allowlist 覆盖范围内：`MIT OR Apache-2.0`(67)、`MIT`(13)、`Apache-2.0 OR MIT`(6)、`Unlicense OR MIT`/`Unlicense/MIT`(4)、`Apache-2.0`(2)、`AGPL-3.0-only`(2，本项目自身)、`0BSD OR MIT OR Apache-2.0`(1)、`Zlib OR Apache-2.0 OR MIT`(1)、`MIT OR Zlib OR Apache-2.0`(1)、`CC0-1.0 OR MIT-0 OR Apache-2.0`(1)、`MIT OR Apache-2.0 OR LGPL-2.1-or-later`(1，`r-efi`，仅 UEFI target)、`(MIT OR Apache-2.0) AND Unicode-3.0`(1)、`Zlib`(1)。**无 MPL-2.0、无 BSD、无新增传染面。**
+- 直接验证：`cargo deny check licenses` 在 IronCalc 图上返回 `licenses ok`，只有两条无害的 `warning[license-not-encountered]`（`deny.toml:32`/`33` 的 allowlist 条目当前图未用到）。
+- 前置依赖已满足：`ironcalc 0.9.1` 要求 `quick-xml ^0.42`，工作区已升到 0.42.0（见 [T2-quickxml-042.md](T2-quickxml-042.md)）；否则进程里会同时存在 0.41 与 0.42 两个 XML 栈。
+- 仍待办（不阻塞 Shell）：release 构建体积/时间未测、20–30 函数名单未冻结、三态缓存写回未实现。
+
+证据：`.agents/probe-a3-integration` 的 `cargo metadata` 逐包判定与 `cargo deny check licenses` 输出。
 
 ### 2.4 PPTX 画布
 

@@ -64,11 +64,12 @@ dep     = 28 -> 44    # A1 由 2 改为 10 后自动重算
 依赖影响：
 
 - `ironcalc 0.9.1` 拉入 90 个 crate（本次探测），其中 `zip 9.0.5` 与工作区一致，`rustc 1.99` 编译通过。
-- 许可面新增 `BSL-1.0`（`ryu`）、`Unlicense/MIT`（`csv`、`csv-core`）、`Zlib`（`bytemuck`、`zlib-rs`）；`deny.toml` 已含 `Zlib`/`Unlicense`，需补 `BSL-1.0`。
+- 许可面：唯一带 `BSL-1.0` 的是 `ryu`，其声明为 `Apache-2.0 OR BSL-1.0` 双许可，走 Apache 分支即可，**`deny.toml` 无需改动**。逐包复核与 `cargo deny check licenses` 结论见 [T2-quickxml-042.md](T2-quickxml-042.md) 与 [phase1-p0-decisions.md](phase1-p0-decisions.md) §2.3。
+- `ironcalc 0.9.1` 要求 `quick-xml ^0.42`；工作区已由 0.41.0 升到 0.42.0，避免两个 XML 栈并存。
 - `ironcalc` 依赖 `statrs 0.19.1`、`chrono-tz 0.10.4`、`bitcode 0.6.9`、`regex 1.13.2`，体积与编译时间需在 P1 前测一次 release 构建。
 
 未完成：
-- 20–30 个函数候选清单未逐条验证（当前只验证 SUM/IF/四则/引用/范围/错误值）。
+- 20–30 个函数候选清单未冻结（39 个候选已验证，名单仍待定）。
 - 循环引用、跨表引用、未支持函数的「保留原文 + 标未计算」写回尚未实现。
 - 与 `tiangong-xlsx` 的集成本身未做（缓存值丢弃与公式文本保留的现有语义需接入引擎结果）。
 

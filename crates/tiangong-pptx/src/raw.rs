@@ -348,10 +348,9 @@ pub(crate) fn parse_document(part: &str, xml: &[u8]) -> Result<RawDocument, Pptx
                 attach(node, &mut stack, &mut root, part)?;
             }
             Event::Text(text) => {
-                let decoded = text
-                    .decode()
-                    .map_err(|error| invalid_xml(part, error.to_string()))?
-                    .into_owned();
+                // Since quick-xml 0.42 the event content is already a `&str`; only
+                // XML 1.0 EOL normalization remains.
+                let decoded = text.xml10_content().into_owned();
                 push_text(part, &mut stack, &decoded)?;
             }
             Event::GeneralRef(reference) => {
@@ -362,9 +361,7 @@ pub(crate) fn parse_document(part: &str, xml: &[u8]) -> Result<RawDocument, Pptx
                 push_text(part, &mut stack, &decoded)?;
             }
             Event::CData(cdata) => {
-                let decoded = std::str::from_utf8(cdata.as_ref())
-                    .map_err(|error| invalid_xml(part, error.to_string()))?
-                    .to_owned();
+                let decoded = cdata.xml10_content().into_owned();
                 push_text(part, &mut stack, &decoded)?;
             }
             Event::DocType(_) => {
@@ -460,9 +457,7 @@ fn start_element(
             "a start tag has an invalid byte range",
         ));
     }
-    let qualified_name = std::str::from_utf8(element.name().as_ref())
-        .map_err(|error| invalid_xml(part, error.to_string()))?
-        .to_owned();
+    let qualified_name = element.name().as_ref().to_owned();
     let local = qualified_name
         .rsplit_once(':')
         .map_or(qualified_name.as_str(), |(_, local)| local)

@@ -2082,10 +2082,10 @@ fn parse_relationships_part(xml: &[u8], part: &str) -> Result<Vec<Relationship>,
 }
 
 fn parse_relationship(element: &BytesStart<'_>, part: &str) -> Result<Relationship, DocxError> {
-    let id = required_attribute(element, b"Id", part)?;
-    let relationship_type = required_attribute(element, b"Type", part)?;
-    let target = required_attribute(element, b"Target", part)?;
-    let external = match optional_attribute(element, b"TargetMode", part)? {
+    let id = required_attribute(element, "Id", part)?;
+    let relationship_type = required_attribute(element, "Type", part)?;
+    let target = required_attribute(element, "Target", part)?;
+    let external = match optional_attribute(element, "TargetMode", part)? {
         None => false,
         Some(mode) if mode.eq_ignore_ascii_case("External") => true,
         Some(mode) if mode.eq_ignore_ascii_case("Internal") => false,
@@ -2265,18 +2265,18 @@ fn parse_content_types(xml: &[u8]) -> Result<ContentTypes, DocxError> {
                     match local_name {
                         "Default" => {
                             let extension =
-                                required_attribute(&element, b"Extension", CONTENT_TYPES_PART)?;
+                                required_attribute(&element, "Extension", CONTENT_TYPES_PART)?;
                             let content_type =
-                                required_attribute(&element, b"ContentType", CONTENT_TYPES_PART)?;
+                                required_attribute(&element, "ContentType", CONTENT_TYPES_PART)?;
                             content_types
                                 .defaults
                                 .insert(extension.to_ascii_lowercase(), content_type);
                         }
                         "Override" => {
                             let part_name =
-                                required_attribute(&element, b"PartName", CONTENT_TYPES_PART)?;
+                                required_attribute(&element, "PartName", CONTENT_TYPES_PART)?;
                             let content_type =
-                                required_attribute(&element, b"ContentType", CONTENT_TYPES_PART)?;
+                                required_attribute(&element, "ContentType", CONTENT_TYPES_PART)?;
                             let part_name = normalize_part_name(&part_name)?;
                             content_types.overrides.insert(part_name, content_type);
                         }
@@ -2301,18 +2301,18 @@ fn parse_content_types(xml: &[u8]) -> Result<ContentTypes, DocxError> {
                 match local_name {
                     "Default" => {
                         let extension =
-                            required_attribute(&element, b"Extension", CONTENT_TYPES_PART)?;
+                            required_attribute(&element, "Extension", CONTENT_TYPES_PART)?;
                         let content_type =
-                            required_attribute(&element, b"ContentType", CONTENT_TYPES_PART)?;
+                            required_attribute(&element, "ContentType", CONTENT_TYPES_PART)?;
                         content_types
                             .defaults
                             .insert(extension.to_ascii_lowercase(), content_type);
                     }
                     "Override" => {
                         let part_name =
-                            required_attribute(&element, b"PartName", CONTENT_TYPES_PART)?;
+                            required_attribute(&element, "PartName", CONTENT_TYPES_PART)?;
                         let content_type =
-                            required_attribute(&element, b"ContentType", CONTENT_TYPES_PART)?;
+                            required_attribute(&element, "ContentType", CONTENT_TYPES_PART)?;
                         let part_name = normalize_part_name(&part_name)?;
                         content_types.overrides.insert(part_name, content_type);
                     }
@@ -2348,7 +2348,11 @@ fn parse_content_types(xml: &[u8]) -> Result<ContentTypes, DocxError> {
                 }
             }
             Event::CData(cdata) => {
-                if !cdata.iter().all(u8::is_ascii_whitespace) {
+                if !cdata
+                    .as_ref()
+                    .bytes()
+                    .all(|byte| byte.is_ascii_whitespace())
+                {
                     return Err(invalid_package(
                         CONTENT_TYPES_PART,
                         "unexpected text content",
@@ -2416,15 +2420,15 @@ fn find_main_document_part(relationships_xml: &[u8]) -> Result<String, DocxError
                         ));
                     }
                     let relationship_type =
-                        required_attribute(&element, b"Type", ROOT_RELATIONSHIPS_PART)?;
+                        required_attribute(&element, "Type", ROOT_RELATIONSHIPS_PART)?;
                     if relationship_type != TRANSITIONAL_OFFICE_DOCUMENT_RELATIONSHIP
                         && relationship_type != STRICT_OFFICE_DOCUMENT_RELATIONSHIP
                     {
                         continue;
                     }
-                    let target = required_attribute(&element, b"Target", ROOT_RELATIONSHIPS_PART)?;
+                    let target = required_attribute(&element, "Target", ROOT_RELATIONSHIPS_PART)?;
                     if let Some(target_mode) =
-                        optional_attribute(&element, b"TargetMode", ROOT_RELATIONSHIPS_PART)?
+                        optional_attribute(&element, "TargetMode", ROOT_RELATIONSHIPS_PART)?
                     {
                         if target_mode.eq_ignore_ascii_case("External") {
                             return Err(DocxError::MissingMainDocumentRelationship);
@@ -2482,7 +2486,11 @@ fn validate_relationships_xml(xml: &[u8], part: &str) -> Result<(), DocxError> {
                 }
             }
             Event::CData(cdata) => {
-                if !cdata.iter().all(u8::is_ascii_whitespace) {
+                if !cdata
+                    .as_ref()
+                    .bytes()
+                    .all(|byte| byte.is_ascii_whitespace())
+                {
                     return Err(invalid_package(part, "unexpected text content"));
                 }
             }
@@ -2734,23 +2742,16 @@ fn normalize_uri_path(raw: &str, part: &str) -> Result<String, DocxError> {
 
 fn required_attribute(
     element: &BytesStart<'_>,
-    name: &[u8],
+    name: &str,
     part: &str,
 ) -> Result<String, DocxError> {
-    optional_attribute(element, name, part)?.ok_or_else(|| {
-        invalid_package(
-            part,
-            format!(
-                "missing required attribute {}",
-                String::from_utf8_lossy(name)
-            ),
-        )
-    })
+    optional_attribute(element, name, part)?
+        .ok_or_else(|| invalid_package(part, format!("missing required attribute {name}")))
 }
 
 fn optional_attribute(
     element: &BytesStart<'_>,
-    name: &[u8],
+    name: &str,
     part: &str,
 ) -> Result<Option<String>, DocxError> {
     let mut count = 0_usize;
@@ -2780,18 +2781,16 @@ fn optional_attribute(
 }
 
 /// Returns the local part of a possibly prefixed XML name.
-fn local_name_in<'a>(qualified_name: &'a [u8], part: &str) -> Result<&'a str, DocxError> {
-    let qualified_name =
-        std::str::from_utf8(qualified_name).map_err(|error| DocxError::InvalidXml {
-            part: part.to_owned(),
-            reason: error.to_string(),
-        })?;
+///
+/// Since quick-xml 0.42 an event name is already a `&str`, so the former UTF-8
+/// validation is gone: a non-UTF-8 name cannot reach this code.
+fn local_name_in<'a>(qualified_name: &'a str, _part: &str) -> Result<&'a str, DocxError> {
     Ok(qualified_name
         .split_once(':')
         .map_or(qualified_name, |(_, local)| local))
 }
 
-fn local_name(qualified_name: &[u8]) -> Result<&str, DocxError> {
+fn local_name(qualified_name: &str) -> Result<&str, DocxError> {
     local_name_in(qualified_name, CONTENT_TYPES_PART)
         .map_err(|_| invalid_package(CONTENT_TYPES_PART, "XML name is not UTF-8"))
 }
@@ -2799,12 +2798,8 @@ fn local_name(qualified_name: &[u8]) -> Result<&str, DocxError> {
 // A `Text` event never contains `&` since quick-xml 0.41: every reference is
 // emitted as its own [`Event::GeneralRef`] and resolved by [`decode_ref`]. This
 // therefore only decodes the bytes and leaves entity resolution to the caller.
-fn decode_text(text: &BytesText<'_>, part: &str) -> Result<String, DocxError> {
-    let decoded = text.decode().map_err(|error| DocxError::InvalidXml {
-        part: part.to_owned(),
-        reason: error.to_string(),
-    })?;
-    Ok(decoded.into_owned())
+fn decode_text(text: &BytesText<'_>, _part: &str) -> Result<String, DocxError> {
+    Ok(text.xml10_content().into_owned())
 }
 
 /// Resolves one general reference event into the text it stands for.
@@ -2824,8 +2819,8 @@ fn decode_ref(reference: &BytesRef<'_>, part: &str) -> Result<String, DocxError>
     {
         return Ok(character.to_string());
     }
-    let name = reference.decode().map_err(|error| invalid(&error))?;
-    match quick_xml::escape::resolve_xml_entity(&name) {
+    let name = reference.as_ref();
+    match quick_xml::escape::resolve_xml_entity(name) {
         Some(value) => Ok(value.to_owned()),
         None => Err(DocxError::InvalidXml {
             part: part.to_owned(),

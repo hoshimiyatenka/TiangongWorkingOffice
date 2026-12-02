@@ -161,10 +161,10 @@ fn cell_format(
     part: &str,
     warnings: &mut Vec<XlsxWarning>,
 ) -> Result<CellFormat, XlsxError> {
-    let num_fmt_id = u32_attribute(element, b"numFmtId", part, "xf", warnings)?;
-    let font_id = u32_attribute(element, b"fontId", part, "xf", warnings)?;
-    let fill_id = u32_attribute(element, b"fillId", part, "xf", warnings)?;
-    let border_id = u32_attribute(element, b"borderId", part, "xf", warnings)?;
+    let num_fmt_id = u32_attribute(element, "numFmtId", part, "xf", warnings)?;
+    let font_id = u32_attribute(element, "fontId", part, "xf", warnings)?;
+    let fill_id = u32_attribute(element, "fillId", part, "xf", warnings)?;
+    let border_id = u32_attribute(element, "borderId", part, "xf", warnings)?;
     Ok(CellFormat::new(
         num_fmt_id, font_id, fill_id, border_id, None,
     ))
@@ -177,9 +177,9 @@ fn format_alignment(
     part: &str,
     warnings: &mut Vec<XlsxWarning>,
 ) -> Result<(), XlsxError> {
-    let horizontal = optional_attribute(element, b"horizontal", part)?;
-    let vertical = optional_attribute(element, b"vertical", part)?;
-    let wrap_text = optional_attribute(element, b"wrapText", part)?.and_then(|raw| {
+    let horizontal = optional_attribute(element, "horizontal", part)?;
+    let vertical = optional_attribute(element, "vertical", part)?;
+    let wrap_text = optional_attribute(element, "wrapText", part)?.and_then(|raw| {
         let parsed = parse_boolean(&raw);
         if parsed.is_none() {
             warnings.push(XlsxWarning::new(format!(
@@ -188,7 +188,7 @@ fn format_alignment(
         }
         parsed
     });
-    let text_rotation = optional_attribute(element, b"textRotation", part)?.and_then(|raw| {
+    let text_rotation = optional_attribute(element, "textRotation", part)?.and_then(|raw| {
         let parsed = raw.trim().parse::<u32>().ok();
         if parsed.is_none() {
             warnings.push(XlsxWarning::new(format!(
@@ -208,7 +208,7 @@ fn number_format(
     part: &str,
     warnings: &mut Vec<XlsxWarning>,
 ) -> Result<Option<(u32, String)>, XlsxError> {
-    let Some(id) = optional_attribute(element, b"numFmtId", part)? else {
+    let Some(id) = optional_attribute(element, "numFmtId", part)? else {
         warnings.push(XlsxWarning::new(format!(
             "{part}: a numFmt without numFmtId was ignored"
         )));
@@ -220,7 +220,7 @@ fn number_format(
         )));
         return Ok(None);
     };
-    let Some(code) = optional_attribute(element, b"formatCode", part)? else {
+    let Some(code) = optional_attribute(element, "formatCode", part)? else {
         warnings.push(XlsxWarning::new(format!(
             "{part}: numFmt {id} has no formatCode; it was ignored"
         )));
@@ -232,7 +232,7 @@ fn number_format(
 /// Reads an optional `u32` attribute, defaulting to `0` with a warning.
 fn u32_attribute(
     element: &BytesStart<'_>,
-    name: &[u8],
+    name: &str,
     part: &str,
     label: &str,
     warnings: &mut Vec<XlsxWarning>,
@@ -245,7 +245,7 @@ fn u32_attribute(
         Err(_) => {
             warnings.push(XlsxWarning::new(format!(
                 "{part}: {label} attribute {}={raw:?} is not a number; 0 was used",
-                String::from_utf8_lossy(name)
+                name
             )));
             Ok(0)
         }

@@ -271,13 +271,8 @@ fn check_element_budget(part: &str, elements: usize, depth: usize) -> Result<(),
 impl Node {
     /// Builds a node from a start or empty element.
     fn from_element(element: &BytesStart<'_>, part: &str) -> Result<Self, PptxError> {
-        let qualified_name = element.name();
-        let qualified_name = std::str::from_utf8(qualified_name.as_ref()).map_err(|error| {
-            PptxError::InvalidXml {
-                part: part.to_owned(),
-                reason: error.to_string(),
-            }
-        })?;
+        let qualified_name = element.name().as_ref().to_owned();
+        let qualified_name = qualified_name.as_str();
         let name = qualified_name
             .rsplit_once(':')
             .map_or(qualified_name, |(_, local)| local);
@@ -298,12 +293,7 @@ impl Node {
                 ));
             }
             let attribute = attribute.map_err(|error| xml_error(part, error.into()))?;
-            let key = std::str::from_utf8(attribute.key.as_ref()).map_err(|error| {
-                PptxError::InvalidXml {
-                    part: part.to_owned(),
-                    reason: error.to_string(),
-                }
-            })?;
+            let key = attribute.key.as_ref();
             let (prefix, local) = key
                 .rsplit_once(':')
                 .map_or(("", key), |(prefix, local)| (prefix, local));
@@ -332,14 +322,9 @@ impl Node {
 /// emitted as its own `Event::GeneralRef` and resolved by [`decode_ref`].
 pub(crate) fn decode_text(
     text: &quick_xml::events::BytesText<'_>,
-    part: &str,
+    _part: &str,
 ) -> Result<String, PptxError> {
-    text.decode()
-        .map(|decoded| decoded.into_owned())
-        .map_err(|error| PptxError::InvalidXml {
-            part: part.to_owned(),
-            reason: error.to_string(),
-        })
+    Ok(text.xml10_content().into_owned())
 }
 
 /// Resolves one general reference event into the text it stands for.
@@ -358,10 +343,8 @@ pub(crate) fn decode_ref(reference: &BytesRef<'_>, part: &str) -> Result<String,
     {
         return Ok(character.to_string());
     }
-    let name = reference
-        .decode()
-        .map_err(|error| invalid(error.to_string()))?;
-    match quick_xml::escape::resolve_xml_entity(&name) {
+    let name = reference.as_ref();
+    match quick_xml::escape::resolve_xml_entity(name) {
         Some(value) => Ok(value.to_owned()),
         None => Err(invalid(format!("unrecognized entity `{name}`"))),
     }
@@ -370,14 +353,9 @@ pub(crate) fn decode_ref(reference: &BytesRef<'_>, part: &str) -> Result<String,
 /// Decodes a `CData` event, which never needs entity resolution.
 pub(crate) fn decode_cdata(
     cdata: &quick_xml::events::BytesCData<'_>,
-    part: &str,
+    _part: &str,
 ) -> Result<String, PptxError> {
-    std::str::from_utf8(cdata.as_ref())
-        .map(str::to_owned)
-        .map_err(|error| PptxError::InvalidXml {
-            part: part.to_owned(),
-            reason: error.to_string(),
-        })
+    Ok(cdata.xml10_content().into_owned())
 }
 
 /// Parses a signed integer attribute value.

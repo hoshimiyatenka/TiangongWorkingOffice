@@ -553,10 +553,7 @@ pub(crate) fn scan_note_references(xml: &[u8]) -> NoteReferences {
             Ok(_) => continue,
         };
         let name = element.name();
-        let Ok(name) = std::str::from_utf8(name.as_ref()) else {
-            continue;
-        };
-        let ids = match local_name(name) {
+        let ids = match local_name(name.as_ref()) {
             "footnoteReference" => &mut references.footnotes,
             "endnoteReference" => &mut references.endnotes,
             _ => continue,
@@ -582,11 +579,8 @@ pub(crate) fn scan_comment_references(xml: &[u8]) -> bool {
             Ok(_) => continue,
         };
         let name = element.name();
-        let Ok(name) = std::str::from_utf8(name.as_ref()) else {
-            continue;
-        };
         if matches!(
-            local_name(name),
+            local_name(name.as_ref()),
             "commentRangeStart" | "commentRangeEnd" | "commentReference"
         ) {
             return true;
@@ -596,6 +590,8 @@ pub(crate) fn scan_comment_references(xml: &[u8]) -> bool {
 }
 
 /// Returns the local part of a possibly prefixed XML name.
+///
+/// Since quick-xml 0.42 an event name is already a `&str`.
 fn local_name(qualified_name: &str) -> &str {
     qualified_name
         .split_once(':')
@@ -609,9 +605,7 @@ fn note_reference_id(element: &BytesStart<'_>) -> i64 {
         let Ok(attribute) = attribute else {
             continue;
         };
-        let Ok(key) = std::str::from_utf8(attribute.key.as_ref()) else {
-            continue;
-        };
+        let key = attribute.key.as_ref();
         if local_name(key) != "id" {
             continue;
         }
@@ -1691,7 +1685,7 @@ impl<'a> Parser<'a> {
     // A `Text` event never contains `&` since quick-xml 0.41: a reference arrives
     // as [`Event::GeneralRef`] and is resolved by [`on_ref`].
     fn on_text(&mut self, text: &BytesText<'_>) -> Result<(), DocxError> {
-        let decoded = text.decode().map_err(xml_error_str)?.into_owned();
+        let decoded = text.xml10_content().into_owned();
         self.push_text(&decoded)
     }
 
@@ -1701,7 +1695,7 @@ impl<'a> Parser<'a> {
     }
 
     fn on_cdata(&mut self, cdata: &quick_xml::events::BytesCData<'_>) -> Result<(), DocxError> {
-        let decoded = cdata.decode().map_err(xml_error_str)?;
+        let decoded = cdata.xml10_content().into_owned();
         self.push_text(&decoded)
     }
 
@@ -2366,9 +2360,7 @@ impl<'a> Parser<'a> {
             let Ok(attribute) = attribute else {
                 continue;
             };
-            let Ok(key) = std::str::from_utf8(attribute.key.as_ref()) else {
-                continue;
-            };
+            let key = attribute.key.as_ref();
             let (prefix, name) = key.split_once(':').unwrap_or(("", key));
             if name != local {
                 continue;
@@ -2413,9 +2405,7 @@ impl<'a> Parser<'a> {
         &mut self,
         element: &BytesStart<'_>,
     ) -> Result<(String, String, Option<String>), DocxError> {
-        let qualified_name = std::str::from_utf8(element.name().as_ref())
-            .map_err(xml_error_str)?
-            .to_owned();
+        let qualified_name = element.name().as_ref().to_owned();
         let declarations = namespace_declarations(element)?;
         self.scopes.push(declarations);
         let (prefix, local) = qualified_name
@@ -2443,7 +2433,7 @@ fn namespace_declarations(element: &BytesStart<'_>) -> Result<Vec<(String, Strin
             )));
         }
         let attribute = attribute.map_err(xml_error_str)?;
-        let key = std::str::from_utf8(attribute.key.as_ref()).map_err(xml_error_str)?;
+        let key = attribute.key.as_ref();
         let prefix = if key == "xmlns" {
             Some("")
         } else {
@@ -2624,9 +2614,7 @@ fn raw_attribute(element: &BytesStart<'_>, local: &str) -> Option<String> {
         let Ok(attribute) = attribute else {
             continue;
         };
-        let Ok(key) = std::str::from_utf8(attribute.key.as_ref()) else {
-            continue;
-        };
+        let key = attribute.key.as_ref();
         if local_name(key) != local {
             continue;
         }
@@ -2674,8 +2662,8 @@ fn decode_ref(reference: &BytesRef<'_>) -> Result<String, DocxError> {
     if let Some(character) = reference.resolve_char_ref().map_err(xml_error)? {
         return Ok(character.to_string());
     }
-    let name = reference.decode().map_err(xml_error_str)?;
-    match quick_xml::escape::resolve_xml_entity(&name) {
+    let name = reference.as_ref();
+    match quick_xml::escape::resolve_xml_entity(name) {
         Some(value) => Ok(value.to_owned()),
         None => Err(DocxError::InvalidXml {
             part: PART.to_owned(),

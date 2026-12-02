@@ -113,16 +113,16 @@ fn sheet_declaration(
     element: &quick_xml::events::BytesStart<'_>,
     part: &str,
 ) -> Result<SheetDeclaration, XlsxError> {
-    let name = required_attribute(element, b"name", part)?;
+    let name = required_attribute(element, "name", part)?;
     if name.is_empty() {
         return Err(invalid_package(part, "a sheet name is empty"));
     }
-    let sheet_id = required_attribute(element, b"sheetId", part)?;
+    let sheet_id = required_attribute(element, "sheetId", part)?;
     let sheet_id = sheet_id
         .trim()
         .parse::<u32>()
         .map_err(|_| invalid_package(part, format!("sheet {name:?} has a non-numeric sheetId")))?;
-    let visibility = match optional_attribute(element, b"state", part)?.as_deref() {
+    let visibility = match optional_attribute(element, "state", part)?.as_deref() {
         None | Some("visible") => SheetVisibility::Visible,
         Some("hidden") => SheetVisibility::Hidden,
         Some("veryHidden") => SheetVisibility::VeryHidden,

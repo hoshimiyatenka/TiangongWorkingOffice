@@ -346,7 +346,7 @@ impl Parser {
         part: &str,
         warnings: &mut Vec<XlsxWarning>,
     ) -> Result<(), XlsxError> {
-        let Some(reference) = optional_attribute(element, b"ref", part)? else {
+        let Some(reference) = optional_attribute(element, "ref", part)? else {
             return Ok(());
         };
         match CellRange::parse(&reference) {
@@ -364,13 +364,13 @@ impl Parser {
         part: &str,
         warnings: &mut Vec<XlsxWarning>,
     ) -> Result<(), XlsxError> {
-        let Some(minimum) = optional_attribute(element, b"min", part)? else {
+        let Some(minimum) = optional_attribute(element, "min", part)? else {
             warnings.push(XlsxWarning::new(format!(
                 "{part}: a column definition without min was ignored"
             )));
             return Ok(());
         };
-        let Some(maximum) = optional_attribute(element, b"max", part)? else {
+        let Some(maximum) = optional_attribute(element, "max", part)? else {
             warnings.push(XlsxWarning::new(format!(
                 "{part}: a column definition without max was ignored"
             )));
@@ -391,11 +391,11 @@ impl Parser {
             return Ok(());
         }
         let info = ColumnInfo::new(
-            number_attribute(element, b"width", part, "column width", warnings)?,
-            optional_flag(element, b"customWidth", part, warnings)?.unwrap_or(false),
-            optional_flag(element, b"hidden", part, warnings)?.unwrap_or(false),
-            optional_byte_attribute(element, b"outlineLevel", part, warnings)?.unwrap_or(0),
-            optional_u32_attribute(element, b"style", part, "column style", warnings)?,
+            number_attribute(element, "width", part, "column width", warnings)?,
+            optional_flag(element, "customWidth", part, warnings)?.unwrap_or(false),
+            optional_flag(element, "hidden", part, warnings)?.unwrap_or(false),
+            optional_byte_attribute(element, "outlineLevel", part, warnings)?.unwrap_or(0),
+            optional_u32_attribute(element, "style", part, "column style", warnings)?,
         );
         for column in (minimum - 1)..=(maximum - 1) {
             self.worksheet.insert_column(column, info.clone());
@@ -415,7 +415,7 @@ impl Parser {
         if self.row_index.is_some() {
             return Err(invalid_package(part, "a row started inside another row"));
         }
-        let row = match optional_attribute(element, b"r", part)? {
+        let row = match optional_attribute(element, "r", part)? {
             Some(raw) => {
                 let value: u32 = raw
                     .trim()
@@ -442,13 +442,13 @@ impl Parser {
                 format!("row {} is outside the worksheet grid", row + 1),
             ));
         }
-        let height = number_attribute(element, b"ht", part, "row height", warnings)?;
+        let height = number_attribute(element, "ht", part, "row height", warnings)?;
         let custom_height =
-            optional_flag(element, b"customHeight", part, warnings)?.unwrap_or(false);
-        let hidden = optional_flag(element, b"hidden", part, warnings)?.unwrap_or(false);
+            optional_flag(element, "customHeight", part, warnings)?.unwrap_or(false);
+        let hidden = optional_flag(element, "hidden", part, warnings)?.unwrap_or(false);
         let outline_level =
-            optional_byte_attribute(element, b"outlineLevel", part, warnings)?.unwrap_or(0);
-        let style = optional_u32_attribute(element, b"s", part, "row style", warnings)?;
+            optional_byte_attribute(element, "outlineLevel", part, warnings)?.unwrap_or(0);
+        let style = optional_u32_attribute(element, "s", part, "row style", warnings)?;
         self.row_index = Some(row);
         self.row_style = style;
         self.previous_column = None;
@@ -487,7 +487,7 @@ impl Parser {
         let Some(row) = self.row_index else {
             return Err(invalid_package(part, "a cell appears outside a row"));
         };
-        let reference = optional_attribute(element, b"r", part)?;
+        let reference = optional_attribute(element, "r", part)?;
         let column = match reference {
             Some(reference) => match CellAddress::parse(&reference) {
                 Ok(address) => {
@@ -528,8 +528,8 @@ impl Parser {
             )));
             return Ok(());
         };
-        let style = optional_u32_attribute(element, b"s", part, "cell style", warnings)?;
-        let cell_type = optional_attribute(element, b"t", part)?;
+        let style = optional_u32_attribute(element, "s", part, "cell style", warnings)?;
+        let cell_type = optional_attribute(element, "t", part)?;
         self.cell = Some(CellBuilder {
             address,
             style,
@@ -554,7 +554,7 @@ impl Parser {
             )));
             return Ok(());
         }
-        let kind = match optional_attribute(element, b"t", part)?.as_deref() {
+        let kind = match optional_attribute(element, "t", part)?.as_deref() {
             None | Some("normal") => FormulaKind::Normal,
             Some("shared") => FormulaKind::Shared,
             Some("array") => FormulaKind::Array,
@@ -566,7 +566,7 @@ impl Parser {
                 FormulaKind::Normal
             }
         };
-        let source_range = match optional_attribute(element, b"ref", part)? {
+        let source_range = match optional_attribute(element, "ref", part)? {
             Some(reference) => match CellRange::parse(&reference) {
                 Ok(range) => Some(range),
                 Err(error) => {
@@ -578,7 +578,7 @@ impl Parser {
             },
             None => None,
         };
-        let shared_index = match optional_attribute(element, b"si", part)? {
+        let shared_index = match optional_attribute(element, "si", part)? {
             Some(raw) => match raw.trim().parse::<u32>() {
                 Ok(index) => Some(index),
                 Err(_) => {
@@ -664,7 +664,7 @@ impl Parser {
         part: &str,
         warnings: &mut Vec<XlsxWarning>,
     ) -> Result<(), XlsxError> {
-        let Some(reference) = optional_attribute(element, b"ref", part)? else {
+        let Some(reference) = optional_attribute(element, "ref", part)? else {
             warnings.push(XlsxWarning::new(format!(
                 "{part}: a mergeCell without ref was ignored"
             )));
@@ -685,9 +685,9 @@ impl Parser {
         part: &str,
         warnings: &mut Vec<XlsxWarning>,
     ) -> Result<(), XlsxError> {
-        let x_split = split_value(element, b"xSplit", part, warnings)?;
-        let y_split = split_value(element, b"ySplit", part, warnings)?;
-        let top_left_cell = match optional_attribute(element, b"topLeftCell", part)? {
+        let x_split = split_value(element, "xSplit", part, warnings)?;
+        let y_split = split_value(element, "ySplit", part, warnings)?;
+        let top_left_cell = match optional_attribute(element, "topLeftCell", part)? {
             Some(reference) => match CellAddress::parse(&reference) {
                 Ok(address) => Some(address),
                 Err(error) => {
@@ -699,7 +699,7 @@ impl Parser {
             },
             None => None,
         };
-        let state = match optional_attribute(element, b"state", part)?.as_deref() {
+        let state = match optional_attribute(element, "state", part)?.as_deref() {
             None | Some("split") => PaneState::Split,
             Some("frozen") => PaneState::Frozen,
             Some("frozenSplit") => PaneState::FrozenSplit,
@@ -909,7 +909,7 @@ fn number_value(
 /// Reads an optional non-negative number attribute.
 fn number_attribute(
     element: &BytesStart<'_>,
-    name: &[u8],
+    name: &str,
     part: &str,
     label: &str,
     warnings: &mut Vec<XlsxWarning>,
@@ -931,7 +931,7 @@ fn number_attribute(
 /// Reads an optional `u32` attribute.
 fn optional_u32_attribute(
     element: &BytesStart<'_>,
-    name: &[u8],
+    name: &str,
     part: &str,
     label: &str,
     warnings: &mut Vec<XlsxWarning>,
@@ -953,7 +953,7 @@ fn optional_u32_attribute(
 /// Reads an optional `u8` attribute.
 fn optional_byte_attribute(
     element: &BytesStart<'_>,
-    name: &[u8],
+    name: &str,
     part: &str,
     warnings: &mut Vec<XlsxWarning>,
 ) -> Result<Option<u8>, XlsxError> {
@@ -965,7 +965,7 @@ fn optional_byte_attribute(
         Err(_) => {
             warnings.push(XlsxWarning::new(format!(
                 "{part}: attribute {}={raw:?} is not a byte; it was ignored",
-                String::from_utf8_lossy(name)
+                name
             )));
             Ok(None)
         }
@@ -975,7 +975,7 @@ fn optional_byte_attribute(
 /// Reads an optional SpreadsheetML boolean attribute.
 fn optional_flag(
     element: &BytesStart<'_>,
-    name: &[u8],
+    name: &str,
     part: &str,
     warnings: &mut Vec<XlsxWarning>,
 ) -> Result<Option<bool>, XlsxError> {
@@ -987,7 +987,7 @@ fn optional_flag(
         None => {
             warnings.push(XlsxWarning::new(format!(
                 "{part}: attribute {}={raw:?} is not a boolean; it was ignored",
-                String::from_utf8_lossy(name)
+                name
             )));
             Ok(None)
         }
@@ -997,7 +997,7 @@ fn optional_flag(
 /// Reads a pane split count, truncating a fractional split to whole cells.
 fn split_value(
     element: &BytesStart<'_>,
-    name: &[u8],
+    name: &str,
     part: &str,
     warnings: &mut Vec<XlsxWarning>,
 ) -> Result<u32, XlsxError> {

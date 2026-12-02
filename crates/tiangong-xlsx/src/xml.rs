@@ -14,46 +14,37 @@ use quick_xml::events::{BytesCData, BytesRef, BytesStart, BytesText};
 use crate::error::XlsxError;
 
 /// Splits a qualified XML name into its optional prefix and local name.
+///
+/// Since quick-xml 0.42 an event name is already decoded to `&str`, so the
+/// former UTF-8 validation is gone: a non-UTF-8 name cannot reach this code.
 pub(crate) fn split_qualified_name<'a>(
-    qualified_name: &'a [u8],
-    part: &str,
+    qualified_name: &'a str,
+    _part: &str,
 ) -> Result<(&'a str, &'a str), XlsxError> {
-    let qualified_name =
-        std::str::from_utf8(qualified_name).map_err(|error| XlsxError::InvalidXml {
-            part: part.to_owned(),
-            reason: error.to_string(),
-        })?;
     Ok(qualified_name
         .split_once(':')
         .map_or(("", qualified_name), |(prefix, local)| (prefix, local)))
 }
 
 /// Returns the local part of a qualified XML name.
-pub(crate) fn local_name<'a>(qualified_name: &'a [u8], part: &str) -> Result<&'a str, XlsxError> {
+pub(crate) fn local_name<'a>(qualified_name: &'a str, part: &str) -> Result<&'a str, XlsxError> {
     split_qualified_name(qualified_name, part).map(|(_, local)| local)
 }
 
 /// Returns a required attribute value, decoded from XML escapes.
 pub(crate) fn required_attribute(
     element: &BytesStart<'_>,
-    name: &[u8],
+    name: &str,
     part: &str,
 ) -> Result<String, XlsxError> {
-    optional_attribute(element, name, part)?.ok_or_else(|| {
-        invalid_package(
-            part,
-            format!(
-                "missing required attribute {}",
-                String::from_utf8_lossy(name)
-            ),
-        )
-    })
+    optional_attribute(element, name, part)?
+        .ok_or_else(|| invalid_package(part, format!("missing required attribute {name}")))
 }
 
 /// Returns an optional attribute value, decoded from XML escapes.
 pub(crate) fn optional_attribute(
     element: &BytesStart<'_>,
-    name: &[u8],
+    name: &str,
     part: &str,
 ) -> Result<Option<String>, XlsxError> {
     let mut count = 0_usize;
@@ -115,14 +106,11 @@ pub(crate) fn attribute_by_local_name(
 /// Decodes the text of a `Text` event.
 ///
 /// Since quick-xml 0.41 a `Text` event never contains `&`: every reference is
-/// emitted as its own `Event::GeneralRef` and resolved by [`decode_ref`].
-pub(crate) fn decode_text(text: &BytesText<'_>, part: &str) -> Result<String, XlsxError> {
-    text.decode()
-        .map(|decoded| decoded.into_owned())
-        .map_err(|error| XlsxError::InvalidXml {
-            part: part.to_owned(),
-            reason: error.to_string(),
-        })
+/// emitted as its own `Event::GeneralRef` and resolved by [`decode_ref`]. Since
+/// 0.42 the event content is already a `&str`, so only EOL normalization
+/// remains, which `xml10_content` applies.
+pub(crate) fn decode_text(text: &BytesText<'_>, _part: &str) -> Result<String, XlsxError> {
+    Ok(text.xml10_content().into_owned())
 }
 
 /// Resolves one general reference event into the text it stands for.
@@ -141,23 +129,16 @@ pub(crate) fn decode_ref(reference: &BytesRef<'_>, part: &str) -> Result<String,
     {
         return Ok(character.to_string());
     }
-    let name = reference
-        .decode()
-        .map_err(|error| invalid(error.to_string()))?;
-    match quick_xml::escape::resolve_xml_entity(&name) {
+    let name = reference.as_ref();
+    match quick_xml::escape::resolve_xml_entity(name) {
         Some(value) => Ok(value.to_owned()),
         None => Err(invalid(format!("unrecognized entity `{name}`"))),
     }
 }
 
 /// Decodes a `CData` event, which never needs entity resolution.
-pub(crate) fn decode_cdata(cdata: &BytesCData<'_>, part: &str) -> Result<String, XlsxError> {
-    std::str::from_utf8(cdata.as_ref())
-        .map(str::to_owned)
-        .map_err(|error| XlsxError::InvalidXml {
-            part: part.to_owned(),
-            reason: error.to_string(),
-        })
+pub(crate) fn decode_cdata(cdata: &BytesCData<'_>, _part: &str) -> Result<String, XlsxError> {
+    Ok(cdata.xml10_content().into_owned())
 }
 
 /// Interprets the lexical forms SpreadsheetML uses for booleans.

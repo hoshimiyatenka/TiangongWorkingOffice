@@ -287,7 +287,11 @@ pub(crate) fn parse_content_types(xml: &[u8]) -> Result<ContentTypes, XlsxError>
                 }
             }
             Event::CData(cdata) => {
-                if !cdata.iter().all(u8::is_ascii_whitespace) {
+                if !cdata
+                    .as_ref()
+                    .bytes()
+                    .all(|byte| byte.is_ascii_whitespace())
+                {
                     return Err(invalid_package(
                         CONTENT_TYPES_PART,
                         "unexpected text content",
@@ -349,16 +353,16 @@ fn handle_content_type_element(
     }
     match name {
         "Default" => {
-            let extension = required_attribute(element, b"Extension", CONTENT_TYPES_PART)?;
-            let content_type = required_attribute(element, b"ContentType", CONTENT_TYPES_PART)?;
+            let extension = required_attribute(element, "Extension", CONTENT_TYPES_PART)?;
+            let content_type = required_attribute(element, "ContentType", CONTENT_TYPES_PART)?;
             content_types
                 .defaults
                 .insert(extension.to_ascii_lowercase(), content_type);
             Ok(())
         }
         "Override" => {
-            let part_name = required_attribute(element, b"PartName", CONTENT_TYPES_PART)?;
-            let content_type = required_attribute(element, b"ContentType", CONTENT_TYPES_PART)?;
+            let part_name = required_attribute(element, "PartName", CONTENT_TYPES_PART)?;
+            let content_type = required_attribute(element, "ContentType", CONTENT_TYPES_PART)?;
             let part_name = normalize_absolute_part_name(&part_name)?;
             content_types.overrides.insert(part_name, content_type);
             Ok(())
@@ -429,7 +433,11 @@ pub(crate) fn parse_relationships(xml: &[u8], part: &str) -> Result<Vec<Relation
                 }
             }
             Event::CData(cdata) => {
-                if !cdata.iter().all(u8::is_ascii_whitespace) {
+                if !cdata
+                    .as_ref()
+                    .bytes()
+                    .all(|byte| byte.is_ascii_whitespace())
+                {
                     return Err(invalid_package(part, "unexpected text content"));
                 }
             }
@@ -495,10 +503,10 @@ fn handle_relationship_element(
     if name != "Relationship" {
         return Ok(());
     }
-    let id = required_attribute(element, b"Id", part)?;
-    let relationship_type = required_attribute(element, b"Type", part)?;
-    let target = required_attribute(element, b"Target", part)?;
-    let target_mode = match optional_attribute(element, b"TargetMode", part)? {
+    let id = required_attribute(element, "Id", part)?;
+    let relationship_type = required_attribute(element, "Type", part)?;
+    let target = required_attribute(element, "Target", part)?;
+    let target_mode = match optional_attribute(element, "TargetMode", part)? {
         None => TargetMode::Internal,
         Some(mode) if mode.eq_ignore_ascii_case("Internal") => TargetMode::Internal,
         Some(mode) if mode.eq_ignore_ascii_case("External") => TargetMode::External,

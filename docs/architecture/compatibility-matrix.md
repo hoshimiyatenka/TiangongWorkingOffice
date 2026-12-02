@@ -100,7 +100,7 @@
 
 | 依赖 | 声明 | 锁定版本 | 用于 |
 | --- | --- | --- | --- |
-| `quick-xml` | `0.41.0` | 0.41.0 | docx/xlsx/pptx 的 XML 解析 |
+| `quick-xml` | `0.42.0` | 0.42.0 | docx/xlsx/pptx 的 XML 解析；IronCalc 要求 `^0.42` |
 | `similar` | `3.2.1` | 3.2.1 | docx 计算变化文本节点 |
 | `zip` | `9.0.5`（仅 `deflate`） | 9.0.5 | 四个 crate 读写 OPC 包（cli 仅读取 `hash --part`） |
 | `unicode-segmentation` | `1.12.0` | 1.13.3 | docx 字素簇坐标 |
@@ -110,7 +110,7 @@
 
 - `tiangong-session` 不引入任何第三方依赖；`tiangong-cli` 只把工作区已在用的同版本 `zip` 变为直接依赖，不新增第三方包。
 - `deny.toml` 的许可允许列表：`MIT`、`Apache-2.0`、`Apache-2.0 WITH LLVM-exception`、`Unicode-3.0`、`Zlib`、`Unlicense`、`AGPL-3.0-only`；`wildcards = "deny"`，`multiple-versions = "warn"`，无 per-crate 例外。
-- `advisories` job 当前仍为非阻塞；历史快照在旧版 `quick-xml 0.37.5`/`zip 2.6.1` 上报告 8 条公告。锁文件已升级至 `quick-xml 0.41.0`/`zip 9.0.5`，但本机数据库未刷新；须等待 CI 对当前公告库的扫描结果后再称为已验证修复。
+- `advisories` job 当前仍为非阻塞；历史快照在旧版 `quick-xml 0.37.5`/`zip 2.6.1` 上报告 8 条公告。锁文件已升级至 `quick-xml 0.42.0`/`zip 9.0.5`。`cargo deny check advisories` 已在本机实测 `advisories ok`，CI 运行 `46884569047` 的 advisories job 同样报 `advisories ok`。
 
 ## 6. 不支持 / 已知限制（跨 crate 汇总）
 
