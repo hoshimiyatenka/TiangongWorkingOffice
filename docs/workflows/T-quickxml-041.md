@@ -73,8 +73,9 @@ quick-xml 0.41 起，`Text` 事件**不再包含 `&`**：`&amp;`、`&#65;`、`&#
 | 格式 | `cargo fmt --all -- --check` | exit 0 |
 | MSRV | `cargo +1.85.0-x86_64-pc-windows-gnu check --workspace --all-targets --locked` | exit 0（`Finished dev profile`） |
 | 锁定版本 | `Cargo.lock` | `quick-xml 0.41.0`、`zip 2.6.1`、`roxmltree 0.21.2` |
+| 依赖公告 | CI `advisories` job（运行 `46838132028`） | 只剩 `zip` 的 6 条；`RUSTSEC-2026-0194`/`-0195` 已消失 |
 
-`cargo deny check advisories` 未在本机执行：本机没有 `cargo-deny`（`error: no such command: deny`），CI 只跑 `licenses` + `bans`。因此本轮**不能**声称 0194/0195 已被工具确认清除，只能说解析版本已越过公告给出的修复版本 `>= 0.41.0`。把 advisories 设为门禁仍取决于 `zip` 是否升级。
+`cargo deny check advisories` 未在本机执行：本机没有 `cargo-deny`（`error: no such command: deny`）。CI 侧由新加的非阻塞 `advisories` job 补上，本分支上的实际结果是**只剩 6 条，全部属于 `zip 2.6.1`**（`RUSTSEC-2026-0367`、`-0368`、`-0369`、`-0429`、`-0545`、`-0548`）；`quick-xml` 的 `-0194`、`-0195` 已消失。证据：运行 `46838132028`（`check`、`msrv`、`licenses` 全绿，`advisories` 非阻塞绿）。把 advisories 设为必过仍取决于 `zip` 是否升级。
 
 - Linux 与 `msrv` job 的实际结论以 `integration/phase3-gh` 上本提交的 CI 回执为准；本机只有 Windows 与 1.85 gnu 两条字节证据。
 - `cargo +1.85.0`（不带 target 后缀）会解析到 host 命名的 `1.85.0-x86_64-pc-windows-msvc` 工具链，缺 `link.exe`，报 `linker link.exe not found`；必须写全 `1.85.0-x86_64-pc-windows-gnu`。这与 `docs/workflows/Q-ci.md` 记录的老问题一致。
