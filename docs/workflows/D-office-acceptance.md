@@ -186,6 +186,20 @@ Other limitations:
    record the value. Do not use `Word.Application` unless it is known to be
    served by WPS.
 
+   If the Chinese literals on the command line arrive as mojibake (Windows
+   PowerShell 5.1 reads the file and console with a legacy code page), build
+   the expected text from code points instead:
+
+   ```powershell
+   $expected = -join ([char]0x8FD9,[char]0x91CC,[char]0x662F,[char]0x5DF2,
+     [char]0x7ECF,[char]0x4FEE,[char]0x6539,[char]0x540E,[char]0x7684,
+     [char]0x6B63,[char]0x6587,[char]0x3002)
+   $forbidden = -join ([char]0x9700,[char]0x8981,[char]0x4FEE,[char]0x6539)
+   ```
+
+   Then pass `-ExpectedText $expected -ForbiddenText $forbidden`. The
+   2026-12-02 run below used this form.
+
 5. Open `word-resaved.docx` in WPS and `wps-resaved.docx` in Word to check
    cross-application reopen.
 6. Save the script JSON output and screenshots with the report/PR evidence.
@@ -219,3 +233,61 @@ Other limitations:
 - `scripts/office/wps-acceptance.ps1` - parameterized WPS Writer COM
   acceptance.
 - `docs/workflows/D-office-acceptance.md` - this report.
+
+## 2026-12-02 本机验收重测（WPS 单侧通过，Word 仍待外部机器）
+
+### 结论
+
+本机现在可以完成 WPS 一侧的脚本化重开验收，**Microsoft Word 仍无法验证**：
+本机没有安装 Microsoft Word，`Word.Application` 这个 ProgID 被 WPS Office
+注册并接管。
+
+证据（同一 COM 对象的 `Name` / `Path`）：
+
+| ProgID | `Name` | `Path` |
+| --- | --- | --- |
+| `Word.Application` | `Microsoft Word` | `D:\Applications\Regarding Work and learning\WPS Office\12.1.0.29690\office6` |
+| `KWPS.Application` | `Microsoft Word` | 同上（`12.1.0.29690\office6`） |
+
+即两个 ProgID 都落到同一个 WPS 进程，`Name` 返回 `Microsoft Word`、
+`Version` 返回 `12.0`，是 WPS 为兼容性伪装的返回值。因此
+`word-acceptance.ps1` 的通过结果**不能**当作 Microsoft Word 的验收记录。
+两个脚本现在都输出 `applicationPath`，把这一事实写进证据 JSON，避免误读。
+
+### 之前 `0xFFF40005` 的真实原因
+
+早先记录为“本机 COM 打开失败”，实际是本机没有任何 Word 实现可用；
+WPS 侧的直接打开本身是成功的。这次同时发现并修复了脚本自身的缺陷：
+`SaveAs2` 之后文档仍然开着，输出文件被独占锁定，脚本紧接着对输出做
+SHA-256 就报 `cannot be read ... because it is being used by another process`。
+修复方式是在保存成功后先 `Close(0)` 并释放文档对象，再计算输出哈希。
+
+### 本次实测输出
+
+样本由 `cargo test -p tiangong-docx --test office_samples rich_sample` 用
+`TIANGONG_OFFICE_SAMPLE_DIR` 导出：`tiangong-office-rich-source.docx`、
+`tiangong-office-rich-edited.docx`、`tiangong-office-malformed.docx`。
+输入 `tiangong-office-rich-edited.docx` 的 SHA-256 为
+`ff81912107e74bdf567f966262173bdc8044db12c61468f28113ad68c84c6d65`。
+
+| 脚本 | `checksPassed` | tables | inlineShapes | fields | revisions | textLength | `textSha256` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `word-acceptance.ps1` | `true` | 1 | 1 | 1 | 1 | 96 | `0198bafc22d0cd7e73d5456b4c4548591cd8fcc5e0d26d1bf7de13e00ce4db5a` |
+| `wps-acceptance.ps1` | `true` | 1 | 1 | 1 | 1 | 96 | `0198bafc22d0cd7e73d5456b4c4548591cd8fcc5e0d26d1bf7de13e00ce4db5a` |
+
+两个脚本的 `ExpectedText`（`这里是已经修改后的正文。`）命中，
+`ForbiddenText`（`需要修改`）缺失，样式、表格、图片、域和修订计数都保留。
+WPS 重新保存后的输出哈希每次运行都不同（ZIP 时间戳与压缩差异），
+因此**不**把输出哈希作为通过条件，只记录实际值。
+
+### 仍然待办
+
+- Microsoft Word 本机没有安装，Word 侧的验收仍需一台装有 Word 的机器，
+  或人工在 Word 桌面端执行[上面的手工步骤](#exact-manual-steps-run-on-a-machine-with-working-wordwps)。
+- 跨应用重开（Word 存、WPS 开；WPS 存、Word 开）只完成了 WPS 存 →
+  WPS 开，另一半无法在本机执行。
+- XLSX/PPTX 没有对应的验收脚本，本次未覆盖。
+- 本机 PowerShell 使用 Windows PowerShell 5.1 的默认编码读取脚本内的中文
+  参数时会乱码，实测用 `[char]0xNNNN` 拼接参数才稳定；这一点已写入下方
+  运行说明，避免复现时把编码问题误判为文档问题。
+

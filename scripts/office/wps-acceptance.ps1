@@ -1,4 +1,4 @@
-﻿# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 hoshimiyatenka
 #
 # This file is part of Tiangong Office. See LICENSE and
@@ -98,8 +98,13 @@ try {
 
     $version = ''
     $applicationName = $ProgId
+    $applicationPath = ''
     try { $version = [string]$application.Version } catch { }
     try { $applicationName = [string]$application.Name } catch { }
+    # Record the executable location: KWPS.Application can be served by a
+    # registered suite that is not the default WPS install, and the evidence
+    # must name the application that actually did the reopen.
+    try { $applicationPath = [string]$application.Path } catch { }
 
     $document = $application.Documents.Open($inputFull)
     $content = [string]$document.Content.Text
@@ -128,6 +133,12 @@ try {
     if (-not $saved) {
         throw "WPS Writer did not save the output file: $outputFull"
     }
+
+    # WPS keeps the saved document open after SaveAs2, so the output file stays
+    # locked. Close and release the document before hashing the output.
+    try { $document.Close(0) } catch { }
+    try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($document) } catch { }
+    $document = $null
 
     $outputHash = ''
     if (Test-Path -LiteralPath $outputFull -PathType Leaf) {
@@ -159,6 +170,8 @@ try {
     $result = [ordered]@{
         application        = "WPS Writer ($applicationName)"
         progId             = $ProgId
+        applicationName    = $applicationName
+        applicationPath    = $applicationPath
         applicationVersion = $version
         inputPath          = $inputFull
         inputSha256        = (Get-FileSha256 $inputFull)

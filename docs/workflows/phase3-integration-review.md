@@ -9,25 +9,26 @@
 
 ## 审核结论
 
-本方案已经完成本地集成收口和 GitHub CI 验证，可以进入 PR 审查。S1、S3、性能重测、CI 修复、状态索引和最终审核文档已经进入 `integration/phase3-gh`。提交 `fbf73ed` 与本地 `origin/integration/phase3-gh` 跟踪引用一致，用户回执确认服务器端分支也指向该提交。
+本方案已经完成本地集成收口和 GitHub CI 验证，且审查入口已建立。提交 `545cdad` 与本地 `origin/integration/phase3-gh` 跟踪引用一致，PR #1 的 CI 全部通过、`mergeStateStatus=CLEAN`。
 
-本轮保留两项后续工作。真实 Word/WPS 重开需要外部 Windows 机器，依赖公告修复需要另开依赖升级工作流。`main` 合并等待 PR 审查决定。
+本轮保留两项后续工作。真实 Microsoft Word 重开仍需要外部 Windows 机器（WPS 侧已于 2026-12-02 在本机通过），依赖公告修复需要另开依赖升级工作流。`main` 合并等待 PR 审查决定。
 
 ## 当前状态
 
 | 项目 | 状态 | 证据 |
 | --- | --- | --- |
 | 集成分支 | `integration/phase3-gh` | 当前工作树分支 |
-| 集成提交 | `fbf73ed` | 最终审核文档和 PR 说明草案已进入该提交 |
-| 远端集成分支 | 已推送并同步 | 本地跟踪引用指向 `fbf73ed`，用户回执确认服务器端同步 |
+| 集成提交 | `545cdad` | 最终校正提交，已推送 |
+| 远端集成分支 | 已推送并同步 | `git ls-remote` 指向 `545cdad6e587c5f1fc7b3d7a3e4fd8cb57f76e93` |
 | `main` | 本轮未合并、未推送 | 本地 `main` 为 `a9725fd`，`origin/main` 为 `6cdd285`，本地领先 1 个既有提交 |
 | 工作树 | 只有主工作树 | `git worktree list` 返回单项 |
 | 本地分支 | 48 个 | 工作流分支保留用于追溯 |
 | 工作区测试 | 337 passed | 本地门禁已重跑，GitHub Windows/Linux check 也成功 |
-| 文档链接 | 21 个文件、110 条链接、0 断链 | `sh scripts/check-docs.sh` |
-| 远端 CI | 三次运行成功 | `46672592017`、`46673799158`、`46675039963` |
-| 审核文档 | 已提交 | `fbf73ed` 已纳入最终整理版 |
-| 真实 Office | 未验证 | 本机 COM 返回 `0xFFF40005`，需要外部机器 |
+| 文档链接 | 21 个文件、112 条链接、0 断链 | `scripts/check-docs.sh` 等价校验 |
+| 远端 CI | PR #1 两次运行全部通过 | `46812932916`、`46813064805`（Windows/Linux check、MSRV、licenses） |
+| 审核文档 | 已提交并推送 | `545cdad` 校正提交号后推送，`origin/integration/phase3-gh` 一致 |
+| 审查入口 | 已创建 | https://github.com/hoshimiyatenka/TiangongWorkingOffice/pull/1 ，`mergeable=CLEAN` |
+| 真实 Office | WPS 侧通过，Word 待外部 | 2026-12-02 本机 `wps-acceptance.ps1` `checksPassed=true`；本机 `Word.Application` 由 WPS 注册，Microsoft Word 侧仍需外部机器 |
 | 依赖公告 | 已评估，未升级 | 锁文件仍为 `zip 2.6.1` 与 `quick-xml 0.37.5` |
 
 ## 决策逐项复核
@@ -98,7 +99,7 @@ GitHub Actions 的三次运行均成功，覆盖 Windows check、Ubuntu check、
 
 | 事项 | 当前状态 | 后续证据 |
 | --- | --- | --- |
-| 真实 Word/WPS 重开 | 未完成 | 外部机器上的脚本输出、应用版本、文件哈希和再次解析结果 |
+| 真实 Microsoft Word 重开 | 未完成（WPS 侧已通过） | 外部 Word 机器上的脚本输出、应用版本、文件哈希和再次解析结果 |
 | RustSec 公告清零 | 未完成 | 独立依赖升级工作流，目标为 quick-xml 0.41.x 和 zip 9.0.5 |
 | `main` 合并 | 等待 PR 审查 | 审查通过后的合并提交和远端 `main` 引用 |
 | benchmark 数值门禁 | 按决定不启用 | 继续使用性能报告中的单机测量数据 |
@@ -106,15 +107,15 @@ GitHub Actions 的三次运行均成功，覆盖 Windows check、Ubuntu check、
 
 ## 完成判定
 
-代码集成收口和 CI 验证的完成条件已经满足。最终审核文档已经整理完成并推送到集成分支。
+代码集成收口和 CI 验证的完成条件已经满足。最终审核文档已经整理完成并推送到集成分支，审查入口已建立。
 
-- 集成分支提交、远端跟踪引用和用户回执一致为 `fbf73ed`
-- 代码和 CI 修复均有提交与验证记录，最终审核文档已经写入工作区
-- 本地门禁通过，GitHub 三次运行通过
+- 集成分支提交与远端引用一致为 `545cdad`，PR #1 的 CI 全部通过
+- 代码和 CI 修复均有提交与验证记录，最终审核文档已经推送
+- 本地门禁通过，PR #1 的两次 GitHub 运行通过
 - `docs/README.md`、Q 报告和兼容性矩阵已同步
 - 工作树只保留主工作树，工作流分支保留
-- PR 说明草案已经写入本文档，最终文档修订已提交
-- 真实 Office 重开和依赖升级已明确列为后续事项
+- PR 说明草案已经写入本文档，并用于创建 PR #1
+- WPS 侧重开验收已完成，Microsoft Word 重开与依赖升级已明确列为后续事项
 
 ## PR 说明草案
 
@@ -138,14 +139,18 @@ GitHub Actions 的三次运行均成功，覆盖 Windows check、Ubuntu check、
 
 - Local fmt, clippy, 337 workspace tests, docs, bench compilation,
   `check-docs.sh`, and `cargo deny check licenses bans` passed.
-- GitHub runs `46672592017`, `46673799158` and `46675039963` passed the
-  Windows/Linux check jobs, Rust 1.85 MSRV and dependency licenses.
+- GitHub runs `46812932916` and `46813064805` passed the Windows/Linux check
+  jobs, Rust 1.85 MSRV and dependency licenses. Earlier green runs were
+  `46672592017`, `46673799158` and `46675039963`.
 - Office acceptance uses deterministic synthetic DOCX/XLSX/PPTX packages under
-  the agreed A2 scope.
+  the agreed A2 scope. WPS Writer passed the scripted reopen on 2026-12-02;
+  Microsoft Word still needs an external machine.
 
 ## Limits and follow-ups
 
-- Real Word/WPS reopening remains an external acceptance step.
+- Microsoft Word reopening remains an external acceptance step. WPS Writer was
+  verified locally; the host has no installed Word, and `Word.Application` is
+  served by WPS Office there.
 - Eight RustSec advisories remain in quick-xml 0.37.5 and zip 2.6.1. The
   assessment and the two-step upgrade plan are recorded separately.
 - MSRV checks compile all targets but do not run tests. Benchmark numbers are
@@ -154,7 +159,7 @@ GitHub Actions 的三次运行均成功，覆盖 Windows check、Ubuntu check、
 
 ## Branch and refs
 
-- `integration/phase3-gh` is pushed at `fbf73ed`.
+- `integration/phase3-gh` is pushed at `545cdad`, the head of PR #1.
 - `main` was not merged or pushed. `origin/main` is `6cdd285` and local
   `main` is `a9725fd`, one commit ahead.
 - One main worktree remains and 48 local workflow branches are retained.
@@ -173,6 +178,7 @@ GitHub Actions 的三次运行均成功，覆盖 Windows check、Ubuntu check、
 
 ## 本轮审核记录
 
-- 当前环境的 `git ls-remote` 曾因 DNS 暂不可用失败，因此远端实时引用以用户回执和本地跟踪引用共同记录。
-- 本次最终整理先生成 `bff8e4d`，随后用 `fbf73ed` 校正最终提交引用，两个提交均已推送到集成分支，工作树干净。
-- 本轮没有重新运行代码门禁，文中验证结果来自用户提供的落地回执和已入库 CI 文档。
+- 当前环境的 `git ls-remote` 曾因 DNS 暂不可用失败，因此远端实时引用以用户回执和本地跟踪引用共同记录；本轮 `git ls-remote` 恢复，确认 `origin/integration/phase3-gh` 为 `545cdad`。
+- 本次最终整理先生成 `bff8e4d`，随后用 `fbf73ed` 校正最终提交引用，再用 `545cdad` 校正文档中的提交号，三个提交均已推送到集成分支。
+- 本轮没有重新运行代码门禁，文中验证结果来自用户提供的落地回执和已入库 CI 文档；PR #1 新建的两次 GitHub 运行已全部通过。
+- 2026-12-02 在本机补做了 Office 重开：WPS 侧脚本化通过，Word 侧因本机未安装 Microsoft Word 而仍待外部机器，详见 [D-office-acceptance.md](D-office-acceptance.md)。

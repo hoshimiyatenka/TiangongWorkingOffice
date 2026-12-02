@@ -1,4 +1,4 @@
-﻿# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 hoshimiyatenka
 #
 # This file is part of Tiangong Office. See LICENSE and
@@ -90,6 +90,12 @@ try {
     try { $application.DisplayAlerts = 0 } catch { }
 
     $version = [string]$application.Version
+    # Record what actually served Word.Application: on machines where Word is
+    # not installed, an alternative office suite can register that ProgID.
+    $applicationName = ''
+    $applicationPath = ''
+    try { $applicationName = [string]$application.Name } catch { }
+    try { $applicationPath = [string]$application.Path } catch { }
     $document = $application.Documents.Open($inputFull, $false, $true)
     $content = [string]$document.Content.Text
 
@@ -114,6 +120,12 @@ try {
     if (-not $saved) {
         throw "Word did not save the output file: $outputFull"
     }
+
+    # Word keeps the saved document open after SaveAs2, so the output file stays
+    # locked. Close and release the document before hashing the output.
+    try { $document.Close(0) } catch { }
+    try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($document) } catch { }
+    $document = $null
 
     $outputHash = ''
     if (Test-Path -LiteralPath $outputFull -PathType Leaf) {
@@ -144,6 +156,9 @@ try {
 
     $result = [ordered]@{
         application        = 'Microsoft Word'
+        progId             = 'Word.Application'
+        applicationName    = $applicationName
+        applicationPath    = $applicationPath
         applicationVersion = $version
         inputPath          = $inputFull
         inputSha256        = (Get-FileSha256 $inputFull)

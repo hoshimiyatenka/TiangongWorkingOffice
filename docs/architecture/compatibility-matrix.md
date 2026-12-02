@@ -27,7 +27,7 @@
 | 保真写回 | 是（只重写变化的 `<w:t>`，其余部件逐字节复制） | 是（只重写脏工作表/工作簿/关系/内容类型部件） | 是（只重写脏幻灯片/演示文稿部件） |
 | 新建最小包 | 是（纯文本 DOCX，`write_new_docx` / `write_as_new_docx`） | 否 | 否 |
 | 渲染/GUI | 否 | 否 | 否 |
-| 真实 Office 重开验收 | 未自动化验证（本机 COM 返回 `0xFFF40005`，见 [D](../workflows/D-office-acceptance.md)；`6cdd285` 的 Validation 有一次 WPS 手工重开的文字记录） | 未执行 | 未执行 |
+| 真实 Office 重开验收 | WPS Writer 侧已脚本化通过（2026-12-02，见 [D](../workflows/D-office-acceptance.md)；本机 `Word.Application` 由 WPS 注册，Microsoft Word 侧仍需外部机器） | 未执行 | 未执行 |
 
 格式识别由 `tiangong-session` 负责：扩展名只是线索，以 `[Content_Types].xml` 的主部件内容类型为准；`.doc`/`.xls`/`.ppt` 旧二进制格式在读取前拒绝；`.docm`、`.xlsb` 等会被识别为对应家族但导入失败（见 [M-session.md](../workflows/M-session.md)）。`tiangong-docx` 也能导入严格 OOXML 关系/元素命名空间；XLSX/PPTX 按本地名匹配 transitional 与 strict 元素。
 
@@ -117,7 +117,7 @@
 - **会话层已覆盖三格式保存**：`Session::save`/`save_as` 对 DOCX/XLSX/PPTX 都调用各自 crate 的保真写入；XLSX/PPTX 仍没有“新建最小包”，`save_as_new_docx` 仅限 DOCX。
 - **没有 GUI**：工作区没有窗口、输入法、排版渲染或安装包；CLI 是唯一前端。
 - **DOCX 不编辑修订、字段与目录**（第 11–12 项）；图片、绘图、公式只保留不编辑；超链接目标、书签名称、列表层级、表格结构、页眉页脚/注释/批注的结构与元数据都只读。
-- **没有可复现的真实 Office 验收**：本机 Word/WPS COM 自动化打开失败（`0xFFF40005`），所有自动化测试样本都是合成包；`6cdd285` 的 Validation 只有一条“WPS 实机重开一致”的文字记录，没有随仓库保存的样本、步骤或截图。可脚本化的验收仍待外部机器（D 报告、`scripts/office/*.ps1`）。
+- **真实 Office 验收只有 WPS 一侧**：2026-12-02 在本机用 `scripts/office/wps-acceptance.ps1` 对确定性合成 DOCX 完成了一次脚本化重开+另存并通过（文本、样式、表格、图片、域、修订均保留，见 [D](../workflows/D-office-acceptance.md)）。本机没有安装 Microsoft Word，`Word.Application` 由 WPS Office 注册，因此 `word-acceptance.ps1` 的通过结果不能算作 Word 验收；Word 侧与跨应用重开仍需外部机器。XLSX/PPTX 没有对应验收脚本。
 - **测试不含 Office/LibreOffice 产物**：XLSX/PPTX 只用测试内构造的最小包验证；LibreOffice、Google Sheets、加密包等生产者未覆盖（I/K 的 Untested 小节）。
 - **MSRV 与 CI**：`msrv` job 使用 1.85.0 跑 `cargo check --all-targets --locked`；本机在 gnu 垫片下通过，GitHub runner（运行 46672592017，提交 `7f50027`）的 Windows/Linux `check`、`msrv` 与 `dependency licenses` 四个 job 也全部通过。MSRV job 只做类型检查，不运行测试。
 - **依赖公告未门禁**：见 §5，`cargo deny check advisories` 当前会失败，修复需要升级 `quick-xml`/`zip`。
