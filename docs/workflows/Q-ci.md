@@ -128,11 +128,16 @@ Docker action that downloads the prebuilt `cargo-deny` binary (0.22.2 at the
 time of writing), so it only runs on Linux — one platform is enough because the
 dependency graph and the policy are platform independent in practice.
 
-The `advisories` check is deliberately **not** gated: it needs the RustSec
-database cloned from GitHub on every run, which is exactly the kind of
-network-dependent, externally-mutable input that makes a required check flaky.
-`cargo deny check advisories` is still worth running by hand; see
-"Known limitations" for what it reports today.
+### `advisories` (`ubuntu-latest`, non-blocking)
+
+`EmbarkStudios/cargo-deny-action@v2` with `command: check advisories`,
+`arguments: --all-features`, `manifest-path: ./Cargo.toml`, and
+`continue-on-error: true`. It needs the RustSec database cloned from GitHub on
+every run, so it is not a required check yet: leaving it blocking while
+`quick-xml` 0.37.5 and `zip` 2.6.1 are still in the lockfile would make every
+run red for a known, already-planned dependency change. The job exists so the
+count is visible on each run; flipping `continue-on-error` to `false` is the
+follow-up once the two upgrades land.
 
 ## Licence policy (`deny.toml`)
 
@@ -313,16 +318,17 @@ observation of `Swatinem/rust-cache@v2` (the green run reused a warm cache).
 - **XML parsing check scope.** It is the well-formedness assertions already in
   the test suite (independent `roxmltree` parse of the produced parts), not a
   schema (ECMA-376 XSD) validation.
-- **Advisories are not gated, and they currently fail.** Running
-  `cargo deny check advisories` against the RustSec database today reports 8
-  vulnerabilities: `RUSTSEC-2026-0194`, `RUSTSEC-2026-0195` in `quick-xml`
-  0.37.5, and `RUSTSEC-2026-0367`, `-0368`, `-0369`, `-0429`, `-0545`, `-0548` in
-  `zip` 2.6.1 (several concern `extract` to the filesystem, which this workspace
-  does not use; the `quick-xml` ones are parser denial-of-service and quadratic
-  behaviour). Gating the check while that is true would make `main` red, and
-  fixing it means bumping `quick-xml`/`zip`, which is a dependency-workflow
-  decision, not a CI change. Turning the check on is the natural follow-up once
-  the dependencies move.
+- **Advisories run as a non-blocking job.** `advisories` runs
+  `cargo deny check advisories` against the RustSec database with
+  `continue-on-error: true`, so every run publishes the current count without
+  making `main` red. Today it reports 8 vulnerabilities:
+  `RUSTSEC-2026-0194`, `RUSTSEC-2026-0195` in `quick-xml` 0.37.5, and
+  `RUSTSEC-2026-0367`, `-0368`, `-0369`, `-0429`, `-0545`, `-0548` in `zip`
+  2.6.1 (several concern `extract` to the filesystem, which this workspace does
+  not use; the `quick-xml` ones are parser denial-of-service and quadratic
+  behaviour). The quick-xml half is already fixed on `wf-dep-quickxml-041`
+  (`12a62ba`, 0.41.0); the zip half needs an MSRV decision first. Flipping
+  `continue-on-error` to `false` is the follow-up once both land.
 - **MSRV is a compile check, not a test run.** The `msrv` job now proves the
   workspace type-checks against 1.85.0; it does not execute the test suite on
   1.85. The tests run on stable in `check`. A second test job on the minimum

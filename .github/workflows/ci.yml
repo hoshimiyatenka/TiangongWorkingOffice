@@ -123,6 +123,26 @@ jobs:
       - name: cargo check --workspace --all-targets --locked
         run: cargo check --workspace --all-targets --locked
 
+  # Advisory scan, deliberately non-blocking while the two solver crates are
+  # still on vulnerable releases (`quick-xml` 0.37.5, `zip` 2.6.1). The job
+  # publishes the RustSec result so the counts are visible on every run; flip
+  # `continue-on-error` to false once the dependency workflow lands the upgrades.
+  advisories:
+    name: dependency advisories (non-blocking)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: cargo deny (advisories)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
+          arguments: --all-features
+          manifest-path: ./Cargo.toml
+
   licenses:
     name: dependency licenses
     runs-on: ubuntu-latest
