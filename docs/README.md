@@ -41,7 +41,7 @@
 | R | 安全与鲁棒性：容器预算、XML 深度/属性、路径穿越、恶意压缩包、损坏包恢复 | `done` | `cc1df5e`；[R-security.md](workflows/R-security.md) |
 | S | 文档和提交规范（本文档） | `done` | `fb015ea`；[S-docs-conventions.md](workflows/S-docs-conventions.md)、[docs/README.md](README.md)、[compatibility-matrix.md](architecture/compatibility-matrix.md)、[scripts/check-docs.sh](../scripts/check-docs.sh) |
 | T | quick-xml 0.41.0 升级（不清 `zip`、不抬 MSRV） | `done` | [T-quickxml-041.md](workflows/T-quickxml-041.md) |
-| U | 第一阶段桌面基础可用版发布计划 | `in progress`：A1/A3/A6 spike 本机跑通并留证据；A5 真实样本仍缺；桌面产品实现未开始 | [phase1-desktop-release-plan.md](workflows/phase1-desktop-release-plan.md)、[phase1-p0-gates.md](workflows/phase1-p0-gates.md)、[phase1-p0-spikes.md](workflows/phase1-p0-spikes.md)、[phase1-desktop-interface-rfc.md](architecture/phase1-desktop-interface-rfc.md) |
+| U | 第一阶段桌面基础可用版发布计划 | `in progress`：P0 **条件通过**（A1/A3/A6 本机部分已验、A5 三格式 WPS 闭环通过；A2 范围/A3 许可/A4 画布/A6 GUI 未完成）；桌面产品实现未开始 | [phase1-desktop-release-plan.md](workflows/phase1-desktop-release-plan.md)、[phase1-p0-decisions.md](workflows/phase1-p0-decisions.md)、[phase1-p0-gates.md](workflows/phase1-p0-gates.md)、[phase1-p0-spikes.md](workflows/phase1-p0-spikes.md)、[phase1-desktop-interface-rfc.md](architecture/phase1-desktop-interface-rfc.md) |
 | V | ZIP 9.0.5 安全修复与 MSRV 1.88 迁移 | `done`：`aee81b9` 上 343 测试、1.88 MSRV、licenses 与 `advisories ok` 全部通过 | [zip-9-migration.md](workflows/zip-9-migration.md)、[dependency-upgrade-assessment.md](workflows/dependency-upgrade-assessment.md) |
 
 说明：
@@ -55,9 +55,9 @@
 
 - **S1 会话保存接线**：`82a55b2`。`Session` 覆盖 DOCX/XLSX/PPTX 的保存、另存与恢复；CLI `export` 三格式、`validate` 三格式内存往返。
 - **依赖迁移**：[dependency-upgrade-assessment.md](workflows/dependency-upgrade-assessment.md) 是早期评估；quick-xml 0.41.0 已合并，ZIP 9.0.5 迁移见 [V](workflows/zip-9-migration.md)。原 39 处 ZIP 名称 API 编译错误已完成适配；本地测试、Clippy、文档、release 与 bench 编译均通过。
-- **依赖公告**：历史运行 `46841837319` 在 `zip 2.6.1` 上报告 6 条公告；锁文件已切换到 `zip 9.0.5`，本机公告数据库未在线刷新，当前修复状态待 CI advisories job 确认。
+- **依赖公告**：历史运行 `46841837319` 在 `zip 2.6.1` 上报告 6 条公告；锁文件已切换到 `zip 9.0.5`，`9c1e5fe` 的 CI 运行 `46884569047` 的 advisories job 报 `advisories ok`，已无 `RUSTSEC-2026-*` 命中。
 - **性能复测**：`9e2e975` 在 [C-editor-perf-remeasured.md](workflows/C-editor-perf-remeasured.md) 追加 G/J/L 与会话接线后的复测。
-- **MSRV CI**：原 Rust 1.85.0 job 已改为 Rust 1.88.0；本机未安装 1.88，远端 runner 验证待完成。
+- **MSRV CI**：Rust 1.85.0 job 已改为 Rust 1.88.0；本机未安装 1.88，但 `aee81b9`、`a16939b`、`9c1e5fe` 三次远端运行的 `msrv (Rust 1.88.0)` job 全部通过。
 - **CI 远端结果**：提交 `7f50027` 的 Windows/Linux `check`、`msrv` 与 `dependency licenses` 四个 job 全部通过。此前 `9e2e975`/`cf4c9b6` 因 Linux 上的未使用导入失败（`8069b4a` 修复），`8069b4a` 因内部路径依赖未声明版本触发 cargo-deny wildcard 失败（`7f50027` 修复）。细节见 [Q-ci.md](workflows/Q-ci.md#github-runner-results)。
 - **第二轮集成审核**：[phase3-integration-review.md](workflows/phase3-integration-review.md)。PR #1（`integration/phase3-gh` → `main`）已创建并处于 `MERGEABLE` / `CLEAN`；`main` 合并等待审查决定。
 - **远端状态**：`origin/integration/phase3-gh` 与本地同步（记录时为 `7f50027`，本索引提交随后推送）；`origin/main` 仍为 `6cdd285`，本地 `main` 为 `a9725fd`（本地领先 1 个提交，本轮未合并、未推送 `main`）。

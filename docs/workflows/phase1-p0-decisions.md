@@ -1,0 +1,145 @@
+# Phase 1 P0 决策记录：状态收敛与 Alpha 范围冻结
+
+- Status: accepted（本记录取代此前文档中"P0 spike 未通过""依赖阻塞"等旧描述）
+- Branch: `phase1-p0-offline`
+- Baseline: `9c1e5fe`（远端 CI 运行 `46884569047` 全绿）
+- Scope: 冻结 `0.1.0-alpha` 的实际功能范围、A1–A6 状态与剩余证据、以及 P0 的通过/条件通过/失败口径。不替代各工作流报告，只收敛结论。
+
+## 1. 结论：条件 P0，进入 P1 应用骨架
+
+ZIP/MSRV/CI 已完成；**当前不能宣布完整 P0 通过**。判定为**条件通过**：允许启动 P1 应用骨架，但下列承诺不得对外宣称：
+
+| 项 | 状态 | 能否对外承诺 |
+| --- | --- | --- |
+| A1 桌面壳技术可行性 | 可行 | 不能承诺真实 IME/DPI 体验，直到人工验收 |
+| A2 DOCX 结构写回范围 | 未定 | 只能承诺"现有段落内文本编辑" |
+| A3 公式引擎 | 语义可行 | 不能承诺公式计算，直到许可与缓存模型落地 |
+| A4 PPTX 画布 | 未开始 | 不能承诺画布编辑 |
+| A5 Office 互通 | 三格式 WPS 闭环通过 | 不能承诺 Microsoft Office 兼容 |
+| A6 Windows 打包 | 仅 CLI 安装包 | 不能承诺桌面安装包 |
+
+不再投入 ZIP 相关工作；不得把当前 WPS 闭环写成"完整 Office 兼容"。
+
+## 2. 0.1.0-alpha 范围冻结
+
+### 2.1 DOCX
+
+**承诺**：现有段落内的文本编辑（插入、删除、替换）、撤销/重做、保真保存、保存后重开。
+
+**不承诺**：
+- 段落拆分/合并的持久化——除非 A2 完成结构写回设计并通过 WPS/Word 往返测试。
+- 基础字符格式（粗体、斜体、下划线、字号）写回——现有 `TextRun`/文本槽 API 不支持，需 A2 单独验证。
+
+**不变量**：结构编辑写回失败必须返回 `UnsupportedFidelityEdit`，且源文件字节不变。`Editor` 的 `split_paragraph`/`merge_paragraph` 是**内存操作**，不得当作已持久化能力展示。
+
+证据：`crates/tiangong-docx/src/fidelity.rs` 的 `render_parts` 只接受段落数量与身份顺序不变；见 [G 可编辑范围](../architecture/docx-editable-scope.md) 与 [H 写入策略](H-docx-write-strategy.md)。
+
+### 2.2 XLSX 公式
+
+**函数范围**：从已验证的 39 个函数中冻结 **20–30 个**首发函数，不承诺全部 39 个。冻结名单在 A3 contract tests 落地时确定，未列入的函数一律视为"未支持"。
+
+**三种结果状态**（必须显式建模，不得只存一个值）：
+- **已计算**：引擎成功求值 → 写入新的缓存 `<v>`。
+- **错误**：引擎求值得到错误值（如 `#DIV/0!`、`#NAME?`）→ 写错误缓存并显示该错误。
+- **未计算**：不支持的函数、循环引用、超范围公式 → **保留公式文本 `f`、删除陈旧 `<v>`**、界面显示"未计算"。
+
+**关键约束**：
+- 只有计算成功才写新缓存值。删除陈旧 `<v>` 是必须的——保留旧缓存会让用户看到过期数字。
+- IronCalc 的循环引用返回 `#CIRC!`，与 Excel 行为不同（Excel 显示 0 并弹循环警告）。因此 `#CIRC!` 必须映射为"未计算"，不能当作可写入缓存的错误值。
+- 编辑依赖单元格后，受影响公式必须重算或标记未计算，不能沿用旧缓存。
+
+证据见 [phase1-p0-spikes.md](phase1-p0-spikes.md) 的 A3 小节（39 函数实测、循环引用实测、跨表引用实测）。
+
+### 2.3 IronCalc 许可
+
+**当前状态：未决，不阻塞 Shell 开发。**
+
+- `ironcalc 0.9.1` 是 `MIT OR Apache-2.0`，但依赖图（90 crate）新增 `BSL-1.0`（`ryu`）等许可，`deny.toml` 目前只允许 MIT/Apache-2.0/Apache-2.0 WITH LLVM-exception/Unicode-3.0/Zlib/Unlicense/0BSD。
+- **不能只把 `BSL-1.0` 加进 `deny.toml` 就视为完成**：必须确认项目分发方式（AGPL-3.0-only）与 Alpha 发布策略允许使用 BSL-1.0 依赖，并记录传递依赖的完整许可清单。
+- 许可未决期间，公式功能保持**只读/未计算**：可以显示公式原文与"未计算"，不得引导用户依赖计算结果。
+
+### 2.4 PPTX 画布
+
+**先冻结坐标映射再看其他**：EMU → 逻辑像素 → 屏幕像素的三级映射必须先定义并有固定样例测试，之后才谈选择、命中测试、旋转、分组、层级。
+
+**不承诺**：渲染与命中测试通过前的任何 PPTX 画布编辑能力。
+
+**已知约束**：占位符没有自己的 `<a:xfrm>`，几何从版式继承——`PptxEditor::set_shape_position/set_size/set_rotation` 对占位符返回 `Unsupported`（实测 `slide 1: shape "2" has no stored transform`）。这条限制必须写进 Alpha 发布说明。
+
+### 2.5 A5 样本
+
+- **P1 目标**：每格式至少 3 个真实 WPS 样本。
+- **P3 目标**：每格式至少 10 个，且覆盖 WPS 与 Microsoft Office。
+- 当前：DOCX 1 个真实 WPS 往返 + 3 个合成；XLSX/PPTX 各 1 个真实 WPS 自产；无微软 Office 样本。
+
+## 3. A1–A6 状态、owner 与剩余证据
+
+| 项 | owner | 状态 | 已完成证据 | 剩余证据 |
+| --- | --- | --- | --- | --- |
+| A1 桌面壳 | A1 | 技术可行 | 709 crate 构建成功；8 条 `TextBuffer` 单测通过；窗口 700×420 截图中文正常；gpui `EntityInputHandler` 8 方法契约已核对 | 真实微软拼音/搜狗候选窗、焦点往返、剪贴板、DPI 100/150/200 人工验收；`bounds_for_range` 接 `ShapedLine` |
+| A2 DOCX 写回 | A2 | 范围未定 | RFC 边界复核；`UnsupportedFidelityEdit` 路径已确认 | 写回编辑集冻结；拆分/合并持久化设计与 WPS/Word 往返 |
+| A3 XLSX 公式 | A3 | 语义可行 | 39 函数全部通过；四则/引用/范围/错误值/循环/跨表实测；依赖 90 crate | 许可审查（BSL-1.0 及传递依赖）；20–30 函数名单冻结；三态缓存写回；接 `tiangong-xlsx` |
+| A4 PPTX 画布 | A4 | 未开始 | `PptxEditor` 形状 API 已梳理；占位符无几何限制已实测 | EMU→逻辑像素→屏幕像素映射；静态画布；命中测试；只读对象行为 |
+| A5 Office 样本 | A5 | 三格式 WPS 闭环通过 | WPS 自产 xlsx/pptx + DOCX 往返；三向闭环全 `[ok]`；WPS COM 重开全 `ok` | 每格式 3 个（P1）/10 个（P3）样本；微软 Office 样本；图表/SmartArt/样式/批注覆盖 |
+| A6 打包 | A6 | CLI 闭环 | Inno Setup 6.7.3 编译通过；静默安装/运行/卸载 exit 0 | GUI 产物 Inno Setup 脚本；干净 Win11 VM；签名策略；升级/回滚 |
+
+## 4. P0 判定口径
+
+### 通过
+
+同时满足：A1/A3/A6 的可验证部分全部产出证据；A2/A4 样本与边界明确；A5 建立许可合规样本清单；每项有 owner、输入版本、命令或步骤、结果、失败证据与未决风险。
+
+**当前未达成**——A2 范围未定、A3 许可未决、A4 未开始、A6 无 GUI 产物。
+
+### 条件通过（当前判定）
+
+允许启动 P1 应用骨架，但对外声明必须逐项标注"技术可行""未验""未支持"。P0 的剩余项作为 P1 的进入条件继续逼近，不因启动 P1 而视为已通过。
+
+### 失败
+
+任一主路径不可行（GPUI 无法满足 IME/DPI、公式引擎许可不可用且无替代、真实样本暴露大规模兼容问题）时：缩小 Alpha 范围或调整排期。**不得以离线文档/接口草案替代 P0 通过**，也不得用合成测试替代真实 Office 结果。
+
+## 5. 下一步执行顺序
+
+1. **文档状态收敛**（本记录 + 修正 `phase1-desktop-release-plan.md:72`、`phase1-desktop-interface-rfc.md:100`、`docs/README.md:58`）。
+2. **范围决策关闭**：DOCX 只承诺现有段落内编辑；XLSX 冻结函数名单与三态缓存；IronCalc 许可审查；PPTX 坐标映射。
+3. **P1 骨架并行启动**：A1 Shell（接 `Session::open/save/save_as`、dirty、错误、文件对话框、最近文件）、A2 DOCX adapter 与受限编辑集、A3 公式 adapter 与 contract tests、A4 静态画布与命中测试、A5 样本采集、A6 GUI 安装脚本。
+4. A0 独占根 `Cargo.toml`、`Cargo.lock`、应用入口与跨模块接口；依赖统一由 A0 合并，其他 agent 不改锁文件。
+
+P1 退出条件见 [phase1-desktop-release-plan.md §4](phase1-desktop-release-plan.md) 与下文：
+
+- GUI 能打开三种格式并显示统一错误。
+- `Session` 的打开、保存、另存、dirty、失败重试状态正确。
+- DOCX 只暴露已验证可写回的编辑集。
+- XLSX 公式状态与缓存规则有自动化测试。
+- PPTX 坐标、选择与只读对象有固定样例测试。
+- 至少一组每格式真实 WPS 往返样本。
+- CI 保持 Windows/Linux、Rust 1.88、licenses、advisories 全绿。
+
+## 6. Tests / Verified
+
+本轮只改文档，无代码与运行时测试。所依据的实测结果：
+
+- `cargo test --workspace --locked` → 343 passed, 0 failed
+- `cargo clippy --workspace --all-targets --locked -- -D warnings` → exit 0
+- `cargo fmt --all -- --check` → exit 0
+- `sh scripts/check-docs.sh` → 27 files, 129 relative links, 0 broken
+
+## 7. Benchmarks
+
+n/a — 决策记录，无运行时测量。
+
+## 8. Known limitations
+
+- A1 的真实 IME/DPI/剪贴板验收、A6 的干净 VM 安装无法由本记录替代。
+- XLSX 函数名单尚未逐项冻结，20–30 的"30"上限是承诺边界，不是已测范围。
+- IronCalc 许可结论依赖项目分发策略，本记录只登记"未决"。
+- 微软 Office 侧完全没有样本与证据。
+
+## 9. Affected files
+
+- 新增：`docs/workflows/phase1-p0-decisions.md`（本记录）。
+- 修改：`docs/workflows/phase1-desktop-release-plan.md`（旧风险条目改为实测状态）。
+- 修改：`docs/architecture/phase1-desktop-interface-rfc.md`（P0 spike 状态、已知限制）。
+- 修改：`docs/README.md`（advisory/MSRV 旧描述、U 行状态）。
+- 修改：`docs/workflows/phase1-p0-gates.md`（指向本决策记录）。

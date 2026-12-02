@@ -80,12 +80,12 @@ UI 不应只根据扩展名判断格式，也不应自行改变 Session 保存�
 
 | 决策 | 当前建议 | 验收证据 |
 | --- | --- | --- |
-| UI framework | 等 crates.io/依赖可用后验证 GPUI；不得以缓存缺失时的空 Cargo crate 作为成功 spike | Win11 真机 IME、焦点、缩放、剪贴板、渲染测试 |
+| UI framework | GPUI 0.2.2 已构建通过（709 crate），IME 契约与中文渲染已验证；继续用 GPUI，不再等待依赖 | Win11 真机 IME、焦点、缩放、剪贴板、渲染测试 |
 | 事件/线程模型 | 用最小同步 adapter 打通；只有窗口卡顿测量证明需要时才异步化 | 输入与滚动响应基准、可取消的文件 I/O 设计 |
 | DOCX 可写范围 | 限于 fidelity writer 经样例验证的编辑集；先证明 split/merge 持久化行为 | 支持/拒绝样例、错误 UI、保存失败时源文件哈希不变 |
 | XLSX 公式名单/缓存 | 按 §5；函数逐项冻结 | 真实 WPS/Excel 公式样例与计算一致性记录 |
 | PPTX 坐标/层级 | 明确 EMU→逻辑像素→屏幕像素映射及旋转/分组策略 | 已知坐标 fixture、命中测试和重开结果 |
-| 依赖/打包 | zip 9.0.5 + MSRV 1.88 并行推进；安装器工具待恢复后选定 | 1.88 CI、依赖 license/advisory、Win11 VM 安装验收 |
+| 依赖/打包 | zip 9.0.5 + MSRV 1.88 **已落地**（`9c1e5fe` 远端全绿）；安装器已用 Inno Setup 6.7.3 跑通 CLI 闭环 | 1.88 CI、依赖 license/advisory、Win11 VM 安装验收 |
 
 ## 7. 版本与兼容性
 
@@ -97,7 +97,8 @@ UI 不应只根据扩展名判断格式，也不应自行改变 Session 保存�
 
 - 已核对 `crates/tiangong-session/src/session.rs` 与 `lib.rs` 的真实方法/状态文档。
 - 已核对 DOCX `Editor`/fidelity writer、XLSX 公式写入规则、PPTX 导出 API 与渲染边界。
-- 此 RFC 无代码和运行时测试；P0 spike 未通过，见 [P0 闸门工作流](../workflows/phase1-p0-gates.md)。
+- 此 RFC 无代码和运行时测试。P0 判定为**条件通过**：A1/A3/A6 本机可验证部分已有证据，A2/A4/A5/A6 仍有未完成项，见 [P0 决策记录](../workflows/phase1-p0-decisions.md)。
+- 已按 A3 spike 结果确认：IronCalc 可求值四则/引用/范围/错误/跨表，循环引用返回 `#CIRC!`（与 Excel 不同，须映射为"未计算"）；函数语义可行但许可与缓存模型未落地。
 
 ## 9. Benchmarks
 
@@ -106,8 +107,9 @@ n/a — 这是接口骨架，没有运行时实现。P0 UI/公式 spike 需补�
 ## 10. Known limitations
 
 - RFC 尚未批准，具体 enum/trait、线程与异步方案都未定。
-- 不可用的 crate registry 和缺失的安装器让相关 P0 验证暂缓。
-- 公式缓存建议尚无执行引擎或真实 WPS/Excel 证据。
+- GPUI 与公式依赖现已可获取并构建，A1 窗口与中文渲染已截图验证；真实 IME 候选窗、DPI、剪贴板仍需人工验收。
+- 公式许可（IronCalc 依赖图的 `BSL-1.0` 等）与缓存三态模型未落地，公式功能暂时只能只读/未计算。
+- PPTX 画布坐标映射与命中测试尚未开始；占位符无自有 `<a:xfrm>`，对其设置几何会返回 `Unsupported`。
 
 ## 11. Affected files
 

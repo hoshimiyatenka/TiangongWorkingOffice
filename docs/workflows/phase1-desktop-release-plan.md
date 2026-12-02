@@ -1,8 +1,8 @@
 # 第一阶段桌面发布计划：Windows 基础可用版
 
-- 状态：提案，尚未启动桌面前端实现
+- 状态：提案，尚未启动桌面前端实现；P0 判定为**条件通过**，详见 [phase1-p0-decisions.md](phase1-p0-decisions.md)
 - 目标版本：`0.1.0-alpha`（Windows 11 x64）
-- 计划基线：`integration/phase3-gh` 当前已具备 DOCX/XLSX/PPTX 核心、会话层、CLI 和 CI；桌面 GUI 尚未开始
+- 计划基线：`9c1e5fe`（`phase1-p0-offline`）已具备 DOCX/XLSX/PPTX 核心、会话层、CLI 和 CI；桌面 GUI 尚未开始
 - 计划原则：先交付范围明确、可安装、能完成日常简单任务的桌面版本；不以“复刻 WPS/Office 全部功能”为第一阶段目标
 
 ## 1. 发布目标
@@ -48,7 +48,7 @@
 
 | 阶段 | 预计时间（团队并行日历时间） | 并行内容 | 退出条件 |
 | --- | --- | --- | --- |
-| P0 范围与技术闸门 | 1–2 周（依赖可用后） | A0 定 API/验收范围；A2 离线验证 DOCX 结构写回；A5 建立 Office 样本来源清单；A1/A3/A6 先做本机依赖与工具预检，再于前置条件满足后启动 GUI、公式与打包 spike；A4 离线整理 PPTX 适配边界 | Windows 11 上中文输入、焦点、绘制和文件对话框方案可行；20–30 函数范围及缓存策略可承诺；所有文件样本与格式边界有登记 |
+| P0 范围与技术闸门 | 1–2 周 | A0 定 API/验收范围；A2 验证 DOCX 结构写回；A5 建立 Office 样本来源清单；A1/A3/A6 做依赖与工具预检并跑 spike；A4 整理 PPTX 适配边界 | **条件通过**：A1/A3/A6 本机可验证部分已产出证据，A5 三格式 WPS 闭环通过；A2 写回范围、A3 许可、A4 画布、A6 GUI 产物仍未完成。判定与剩余证据见 [phase1-p0-decisions.md](phase1-p0-decisions.md) |
 | P1 可运行应用骨架 | 2–4 周 | A1 建壳；A2/A3/A4 建可独立编译的模块和 mock adapter；A5 加自动验证骨架 | 可启动 app，三格式可路由到各自空状态/只读预览，统一打开错误与保存状态生效 |
 | P2 三格式基础编辑 | 5–9 周 | A2 DOCX、A3 XLSX、A4 PPTX 并行；A1 只做壳与公共交互；A5 同步补回归样本 | 各格式完成表中必须交付操作；格式核心测试和 UI smoke test 通过；无跨模块写入冲突 |
 | P3 集成与 Office 互通 | 3–5 周 | A0 集成修复；A5 驱动 WPS/Word/Excel/PowerPoint 往返；A1–A4 按归属修复 | 真实样本打开、编辑、保存、两套 Office 重开；数据丢失/静默损坏为零；已知限制有 UI 提示 |
@@ -69,14 +69,14 @@ P0 可并行，但 P1 依赖 A0/A1 的技术闸门；P2 三格式可并行；P3/
 
 ## 6. 当前已知风险与前置事项
 
-1. 桌面 UI crate 尚未建立，GPUI 尚无应用原型；本机 crates.io TLS 握手失败，GUI/公式 crate 不在本地缓存，故在线依赖 spike 暂停。中文 IME、复杂文本选择、分页/网格/画布渲染仍是首要技术风险。
+1. 桌面 UI crate 尚未建立，GPUI 尚无应用原型。crates.io 已恢复（`cargo info gpui` 可下载 `gpui 0.2.2`），A1 探针解析 709 crate 并成功构建，窗口与中文渲染已截图验证。中文 IME 候选窗、焦点往返、剪贴板、DPI 仍待人工验收。
 2. DOCX `Editor` 已有 `split_paragraph`/`merge_paragraph` 等结构编辑；但保真写回要求段落数量与导入时相同、顺序/身份不变，相关变化会返回 `UnsupportedFidelityEdit`。基础格式写回不在现有文本槽 API 范围内，A2 需验证并明确可保存的编辑集。
-3. XLSX 当前无公式重算引擎。设置公式时丢弃缓存值，行列结构变动也不翻译公式引用；A3 需要对 20–30 个基础函数范围、依赖失效、缓存值和未计算提示形成一致策略。
+3. XLSX 当前无公式重算引擎接入，设置公式时丢弃缓存值，行列结构变动也不翻译公式引用。A3 spike 已验证 IronCalc 0.9.1 可求值四则/引用/范围/错误/跨表（39 个候选函数全部通过），但**许可未决、20–30 函数名单未冻结、三态缓存模型未实现**。许可落定前公式功能只读/未计算。
 4. PPTX 已有形状文本/几何和图片替换 API，但无渲染器；A4 的坐标映射、选择命中、分组/层级交互需要独立验证。
-5. 已有 WPS 证据仅覆盖合成 DOCX 的脚本化重开；真实 Word/Excel/PowerPoint 和 XLSX/PPTX WPS 验收仍待补。
-6. zip 9.0.5 已获采用，工作区 MSRV 随之提升至 1.88；迁移在本机缓存可推进，但 1.88 工具链尚未安装。CI 的 advisory/license 与目标版本验证仍须确认。
-7. 本机缺少 GPUI/公式依赖，`iscc`/`wix`/`makensis`/`signtool` 均不在 PATH；GPUI、公式引擎和安装包验证等待网络或工具链就绪。GitHub API 可达，不代表 crates.io 可达。
-8. 项目 README、兼容性矩阵与交接报告有阶段性旧状态；计划启动时先统一发布基线，后续由 A0 更新状态索引。
+5. 真实 WPS 证据已覆盖三格式：DOCX 有 WPS Writer 往返样本，XLSX/PPTX 有 WPS 自产样本并完成"本仓库读写 → WPS 重开"闭环。Microsoft Word/Excel/PowerPoint 侧仍无任何样本与证据；样本数量也远低于每格式 10 个的闸门。见 [phase1-p0-decisions.md](phase1-p0-decisions.md)。
+6. zip 9.0.5 已获采用，工作区 MSRV 随之提升至 1.88。本机仍未安装 1.88 工具链，MSRV 结论由远端 CI 承担；CI 的 advisory/license 已在 `9c1e5fe` 上确认（`advisories ok`、`licenses ok`）。
+7. 本机 GPUI 与公式依赖现已可下载并构建；Inno Setup 6.7.3 已安装，`iscc`/`wix`/`makensis`/`signtool` 仍不在 PATH，签名证书缺失。
+8. 项目 README、兼容性矩阵与交接报告有阶段性旧状态；本轮已按 [phase1-p0-decisions.md](phase1-p0-decisions.md) 收敛。
 
 ## 7. 立即启动顺序
 

@@ -1,6 +1,6 @@
 # Phase 1 P0 闸门工作流
 
-- Status: in progress（spike 执行记录见 [phase1-p0-spikes.md](phase1-p0-spikes.md)；A5 三格式真实 WPS 读写闭环已通过，样本数量仍待补齐）
+- Status: in progress（**判定为条件通过**，范围与剩余证据已冻结在 [phase1-p0-decisions.md](phase1-p0-decisions.md)；spike 执行记录见 [phase1-p0-spikes.md](phase1-p0-spikes.md)）
 - Branch: `phase1-p0-offline`
 - Baseline: `aee81b9`（远端 CI 全绿）
 - Scope: P0 预检、范围决策、接口骨架和六项 spike 验收定义；实际的 A1/A3/A5/A6 spike 结果单独记录在 `phase1-p0-spikes.md`。
