@@ -3,13 +3,13 @@
 - 审核日期：2026-12-02
 - 审核轮次：最终收口复核
 - 审核分支：`integration/phase3-gh`
-- 审核基线：`bff8e4d`
+- 审核基线：`fbf73ed`
 - 审核范围：S1 会话层保存接线、S3 依赖升级评估、性能重测、CI、远端同步、工作树清理与后续验收
 - 审核依据：当前 Git 状态、提交历史、集成索引、性能报告、依赖评估、CI 回执、兼容性矩阵和本轮执行记录
 
 ## 审核结论
 
-本方案已经完成本地集成收口和 GitHub CI 验证，可以进入 PR 审查。S1、S3、性能重测、CI 修复、状态索引和最终审核文档已经进入 `integration/phase3-gh`。提交 `bff8e4d` 与本地 `origin/integration/phase3-gh` 跟踪引用一致，用户回执确认服务器端分支也指向该提交。
+本方案已经完成本地集成收口和 GitHub CI 验证，可以进入 PR 审查。S1、S3、性能重测、CI 修复、状态索引和最终审核文档已经进入 `integration/phase3-gh`。提交 `fbf73ed` 与本地 `origin/integration/phase3-gh` 跟踪引用一致，用户回执确认服务器端分支也指向该提交。
 
 本轮保留两项后续工作。真实 Word/WPS 重开需要外部 Windows 机器，依赖公告修复需要另开依赖升级工作流。`main` 合并等待 PR 审查决定。
 
@@ -18,15 +18,15 @@
 | 项目 | 状态 | 证据 |
 | --- | --- | --- |
 | 集成分支 | `integration/phase3-gh` | 当前工作树分支 |
-| 集成提交 | `bff8e4d` | 最终审核文档和 PR 说明草案已进入该提交 |
-| 远端集成分支 | 已推送并同步 | 本地跟踪引用指向 `bff8e4d`，用户回执确认服务器端同步 |
+| 集成提交 | `fbf73ed` | 最终审核文档和 PR 说明草案已进入该提交 |
+| 远端集成分支 | 已推送并同步 | 本地跟踪引用指向 `fbf73ed`，用户回执确认服务器端同步 |
 | `main` | 本轮未合并、未推送 | 本地 `main` 为 `a9725fd`，`origin/main` 为 `6cdd285`，本地领先 1 个既有提交 |
 | 工作树 | 只有主工作树 | `git worktree list` 返回单项 |
 | 本地分支 | 48 个 | 工作流分支保留用于追溯 |
 | 工作区测试 | 337 passed | 本地门禁已重跑，GitHub Windows/Linux check 也成功 |
 | 文档链接 | 21 个文件、110 条链接、0 断链 | `sh scripts/check-docs.sh` |
 | 远端 CI | 三次运行成功 | `46672592017`、`46673799158`、`46675039963` |
-| 审核文档 | 已提交 | `bff8e4d` 已纳入最终整理版 |
+| 审核文档 | 已提交 | `fbf73ed` 已纳入最终整理版 |
 | 真实 Office | 未验证 | 本机 COM 返回 `0xFFF40005`，需要外部机器 |
 | 依赖公告 | 已评估，未升级 | 锁文件仍为 `zip 2.6.1` 与 `quick-xml 0.37.5` |
 
@@ -106,9 +106,9 @@ GitHub Actions 的三次运行均成功，覆盖 Windows check、Ubuntu check、
 
 ## 完成判定
 
-代码集成收口和 CI 验证的完成条件已经满足。最终审核文档已经整理完成，提交和推送受当前 Git 索引权限限制。
+代码集成收口和 CI 验证的完成条件已经满足。最终审核文档已经整理完成并推送到集成分支。
 
-- 集成分支提交、远端跟踪引用和用户回执一致为 `bff8e4d`
+- 集成分支提交、远端跟踪引用和用户回执一致为 `fbf73ed`
 - 代码和 CI 修复均有提交与验证记录，最终审核文档已经写入工作区
 - 本地门禁通过，GitHub 三次运行通过
 - `docs/README.md`、Q 报告和兼容性矩阵已同步
@@ -154,7 +154,7 @@ GitHub Actions 的三次运行均成功，覆盖 Windows check、Ubuntu check、
 
 ## Branch and refs
 
-- `integration/phase3-gh` is pushed at `bff8e4d`.
+- `integration/phase3-gh` is pushed at `fbf73ed`.
 - `main` was not merged or pushed. `origin/main` is `6cdd285` and local
   `main` is `a9725fd`, one commit ahead.
 - One main worktree remains and 48 local workflow branches are retained.
@@ -174,5 +174,5 @@ GitHub Actions 的三次运行均成功，覆盖 Windows check、Ubuntu check、
 ## 本轮审核记录
 
 - 当前环境的 `git ls-remote` 曾因 DNS 暂不可用失败，因此远端实时引用以用户回执和本地跟踪引用共同记录。
-- 本次最终整理先遇到 `.git/index` 写权限错误。重试后已生成提交 `bff8e4d`，本地分支和本地远端跟踪引用一致，工作树干净。
+- 本次最终整理先生成 `bff8e4d`，随后用 `fbf73ed` 校正最终提交引用，两个提交均已推送到集成分支，工作树干净。
 - 本轮没有重新运行代码门禁，文中验证结果来自用户提供的落地回执和已入库 CI 文档。
